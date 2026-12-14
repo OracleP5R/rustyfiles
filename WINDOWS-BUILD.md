@@ -1,6 +1,18 @@
 # RustyFiles Flashlight – unsigned Windows test packages
 
-Use a clean x64 Windows VM, PowerShell 7.3+ and Microsoft App Installer (WinGet).
+**Double-click `Build-Windows.cmd`** in a trusted, extracted checkout on x64
+Windows 10 (build 19041+, preferably 22H2) or Windows 11. Use a short local
+path such as `C:\src\rustyfiles`. No elevated terminal is needed. Approve missing
+PowerShell 7 and build dependencies when prompted, including any vendor license
+or UAC dialogs. The launcher opens the output folder, not the installer.
+If WinGet is absent, install Microsoft App Installer from the Store page that
+opens and rerun. If a reboot is requested, reboot and double-click again.
+Windows must allow local PowerShell scripts under your existing policy; if
+blocked, ask your administrator for approval. See `target/installer/bootstrap.log`
+and `target/installer/build-x64.log`. For existing incomplete VS installations
+use Visual Studio Installer > Modify rather than uninstalling anything.
+
+Use a clean x64 Windows VM for testing.
 Do not test alongside official RustyFiles: the package and update IDs differ but
 settings, running processes and shell registrations are not isolated. Installing
 can change file manager and dialog defaults. Snapshot the VM first.

@@ -1,6 +1,6 @@
 #requires -Version 7.3
 [CmdletBinding(SupportsShouldProcess)]
-param([ValidateSet('x64','arm64')][string]$Arch='x64', [switch]$Yes, [switch]$NoBootstrap)
+param([ValidateSet('x64','arm64')][string]$Arch='x64', [switch]$OneClick, [switch]$Yes, [switch]$NoBootstrap)
 $ErrorActionPreference='Stop'
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64' -or
     [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
@@ -31,7 +31,7 @@ if ($Arch -eq 'arm64' -and !(Get-Command clang -ErrorAction Ignore)) { $missing+
 $vs="${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $tools=(Test-Path $vs) -and (& $vs -latest -products '*' -requires @components -property installationPath)
 $sdk=Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe"
-if (!$tools -or !$sdk) { $missing+='Microsoft.VisualStudio.2022.BuildTools' }
+if (!$tools -or !$sdk) { $missing=@('Microsoft.VisualStudio.2022.BuildTools') + $missing }
 Write-Host "Target: $target; missing: $missing; stable Rust, vpk 1.2.161; output target/installer/$Arch"
 if (!$PSCmdlet.ShouldProcess($PSScriptRoot,'Check tools, build locked release and pack unsigned binaries')) { return }
 Push-Location $PSScriptRoot
@@ -40,18 +40,32 @@ try {
     New-Item -Type Directory -Force target/installer | Out-Null
     Start-Transcript -Path "target/installer/build-$Arch.log" -Append | Out-Null
     $logging=$true
+    if ($OneClick -and !$NoBootstrap -and !$Yes) {
+        Approve "Install missing tools via WinGet (hash checked): $($missing -join ', '); configure stable Rust MSVC and local NuGet vpk 1.2.161 as needed. VS includes Desktop C++ and SDK. Allow vendor UAC prompts. Build only; no app installation."
+        $Yes=$true
+    }
     if ($missing) {
         Approve "Install via WinGet (SHA256 checked): $missing. VS includes Desktop C++, SDK and $components. Approve vendor UAC prompts if shown."
         if (!(Get-Command winget -ErrorAction Ignore)) { throw 'Install Microsoft App Installer from Microsoft Store, then retry.' }
         foreach ($id in $missing) {
-            $options=@('install','--source','winget','--exact','--id',$id,'--interactive')
+            $options=@('install','--source','winget','--exact','--id',$id,'--silent')
             if ($id -like '*BuildTools') {
-                $options+=@('--override',"--wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add $($components -join ' --add ')")
+                $options+=@('--override',"--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add $($components -join ' --add ')")
                 Write-Host 'For existing VS installations use Visual Studio Installer > Modify to add these components.'
             }
             Run winget $options
         }
-        throw 'Prerequisites requested. Restart if prompted, open a fresh PowerShell, then rerun.'
+        # Re-read persisted PATH without changing the user's environment. Recheck
+        # once, never recursively reinstall if setup failed to add a component.
+        $env:Path = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'),
+            [Environment]::GetEnvironmentVariable('Path','User'), "$HOME\.cargo\bin",
+            "$env:ProgramFiles\dotnet", "$env:ProgramFiles\LLVM\bin") -join ';'
+        $ready = (& $vs -latest -products '*' -requires @components -property installationPath)
+        if (!$ready -or !(Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe") -or
+            !(Get-Command rustup -ErrorAction Ignore) -or !(Get-Command dotnet -ErrorAction Ignore) -or
+            !(dotnet --list-sdks | Select-String '^8\.') -or ($Arch -eq 'arm64' -and !(Get-Command clang -ErrorAction Ignore))) {
+            throw 'Setup incomplete. Restart if requested and retry. Check VS Installer > Modify > Desktop development with C++ and Windows SDK.'
+        }
     }
     $tc='stable-x86_64-pc-windows-msvc'
     if (!(rustup toolchain list | Select-String "^$tc")) {
