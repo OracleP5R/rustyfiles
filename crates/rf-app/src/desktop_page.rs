@@ -48,6 +48,7 @@ pub(crate) enum Control {
     Choice(fn(&Settings) -> IconChoice, fn(&mut Settings, IconChoice)),
     /// A corner radius in logical px, one of [`RADII`].
     Radius(fn(&Settings) -> u8, fn(&mut Settings, u8)),
+    Number(&'static [u16], &'static str, fn(&Settings) -> u16, fn(&mut Settings, u16)),
     /// On or off.
     Switch(fn(&Settings) -> bool, fn(&mut Settings, bool)),
 }
@@ -158,6 +159,51 @@ pub(crate) fn entries() -> Vec<Entry> {
             None,
             Control::Switch(|s| s.desktop_live_wallpaper, |s, v| s.desktop_live_wallpaper = v),
         ),
+        e(
+            "desktop-flashlight", "desktop_flashlight", General, L::Layers,
+            t!("El feneri"), t!("İmlecin yakınındaki simgeleri aydınlat."), None,
+            Control::Switch(|s| s.desktop_flashlight, |s, v| s.desktop_flashlight = v),
+        ),
+        e(
+            "desktop-hide-labels", "desktop_hide_labels", General, L::Layers,
+            t!("Etiketleri gizle"), t!("El feneri açıkken yalnızca seçilen adları göster."), None,
+            Control::Switch(|s| s.desktop_hide_labels, |s, v| s.desktop_hide_labels = v),
+        ),
+        e(
+            "desktop-double-click", "desktop_double_click", General, L::Layers,
+            t!("Çift tıklayarak gizle"), t!("El feneri açıkken boş alana çift tıklayarak simgeleri gizle veya geri getir."), None,
+            Control::Switch(|s| s.desktop_double_click, |s, v| s.desktop_double_click = v),
+        ),
+        e(
+            "desktop-hide-arrows", "desktop_hide_arrows", General, L::Layers,
+            t!("Kısayol oklarını gizle"), t!("Yalnızca masaüstündeki kısayol rozetlerini kaldır."), None,
+            Control::Switch(|s| s.desktop_hide_arrows, |s, v| s.desktop_hide_arrows = v),
+        ),
+        e(
+            "desktop-idle-alpha", "desktop_idle_alpha", General, L::Layers,
+            t!("Boştaki opaklık"), t!("İmleçten uzaktaki simgeler."), None,
+            Control::Number(&[0, 32, 64, 128, 192, 255], " / 255", |s| s.desktop_idle_alpha, |s, v| s.desktop_idle_alpha = v),
+        ),
+        e(
+            "desktop-active-alpha", "desktop_active_alpha", General, L::Layers,
+            t!("Etkin opaklık"), t!("İmlecin altındaki simgeler."), None,
+            Control::Number(&[0, 32, 64, 128, 192, 255], " / 255", |s| s.desktop_active_alpha, |s, v| s.desktop_active_alpha = v),
+        ),
+        e(
+            "desktop-light-radius", "desktop_light_radius", General, L::Layers,
+            t!("Işık yarıçapı"), t!("İmlecin çevresinde aydınlatılan alan."), None,
+            Control::Number(&[50, 100, 150, 200, 300, 500, 800], " px", |s| s.desktop_light_radius, |s, v| s.desktop_light_radius = v),
+        ),
+        e(
+            "desktop-idle-ms", "desktop_idle_ms", General, L::Layers,
+            t!("Bekleme süresi"), t!("Son hareketten sonra kararmadan önce bekle."), None,
+            Control::Number(&[0, 250, 500, 1000, 2000, 5000], " ms", |s| s.desktop_idle_ms, |s, v| s.desktop_idle_ms = v),
+        ),
+        e(
+            "desktop-fade-ms", "desktop_fade_ms", General, L::Layers,
+            t!("Kararma süresi"), t!("Boştaki opaklığa geçiş süresi."), None,
+            Control::Number(&[0, 200, 400, 800, 1200, 2000], " ms", |s| s.desktop_fade_ms, |s, v| s.desktop_fade_ms = v),
+        ),
         // A request that is taken once: see `Settings::desktop_copy_windows` (the desktop process clears it when it has copied).
         e(
             "desktop-copy-windows",
@@ -249,6 +295,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     // (the choices are only settings: they are saved before the desktop runs, so the row is usable with the dock off)
     let control = match e.control {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
+        Control::Number(values, unit, get, set) => dropdown(e.id, p, get(s), values.iter().map(|&v| (v, format!("{v}{unit}"))).collect(), set),
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
     };
@@ -320,7 +367,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_flashlight", "desktop_hide_labels", "desktop_double_click", "desktop_hide_arrows", "desktop_idle_alpha", "desktop_active_alpha", "desktop_light_radius", "desktop_idle_ms", "desktop_fade_ms", "desktop_copy_windows"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -356,6 +403,7 @@ mod tests {
             let mut s = Settings::default();
             match e.control {
                 Control::Choice(_, set) => set(&mut s, IconChoice::Hide),
+                Control::Number(_, _, _, set) => set(&mut s, 32),
                 Control::Radius(_, set) => set(&mut s, 12),
                 Control::Switch(get, set) => {
                     let now = get(&s);
@@ -378,6 +426,7 @@ mod tests {
         for e in entries() {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
+                Control::Number(values, _, get, _) => assert!(values.contains(&get(&d))),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
                 Control::Switch(get, _) => assert!(!get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
             }
@@ -402,9 +451,9 @@ mod tests {
 
     #[test]
     fn the_desktop_comes_with_the_dock_unless_windows_own_is_kept_and_every_other_choice_is_a_dropdown() {
-        // three switches: "use Windows' own desktop", live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
+        // Original switches: "use Windows' own desktop", live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
         let switches: Vec<Entry> = entries().into_iter().filter(|e| matches!(e.control, Control::Switch(..))).collect();
-        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_flashlight", "desktop_hide_labels", "desktop_double_click", "desktop_hide_arrows", "desktop_copy_windows"]);
         assert_eq!(entries()[0].field, "shell_desktop_cover", "first on the page: it decides whether the rest does anything");
         // the desktop runs with the dock and stops with it
         let on = Settings { dock_enabled: true, ..Default::default() };
