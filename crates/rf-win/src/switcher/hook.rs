@@ -266,10 +266,24 @@ fn async_down(vk: u32) -> bool {
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
 
+// A keyboard-sharing hook installed before ours (e.g. TwinDesk) runs later in
+// the chain. Give it first refusal before updating even our modifier state.
+// A nonzero result belongs to that hook and must be returned unchanged.
+fn route_key(code: i32, downstream: isize, local: impl FnOnce() -> bool) -> isize {
+    if code < 0 || downstream != 0 {
+        downstream
+    } else {
+        local() as isize
+    }
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_SYSKEYDOWN};
-    if code >= 0 {
+    // SAFETY: pass the original hook parameters through exactly once, without
+    // holding a tracker or callback borrow across a potentially reentrant call.
+    let next = unsafe { CallNextHookEx(None, code, wp, lp) };
+    LRESULT(route_key(code, next.0, || {
         // SAFETY: for a WH_KEYBOARD_LL hook with code >= 0, lparam points to a KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
@@ -283,15 +297,11 @@ unsafe extern "system" fn hook_proc(code: i32, wp: windows::Win32::Foundation::W
         // A callback that sends a key makes the system call this function again, on this thread, while the callback is still running
         // (and so still borrowed): that event is our own, and is passed on untouched. A callback that panics must not unwind into the
         // system: the key passes and the hook stays.
-        let swallow = CALLBACK.with(|c| match c.try_borrow_mut() {
+        CALLBACK.with(|c| match c.try_borrow_mut() {
             Ok(mut slot) => slot.as_mut().is_some_and(|f| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&raw))).unwrap_or(false)),
             Err(_) => false,
-        });
-        if swallow {
-            return LRESULT(1);
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wp, lp) }
+        })
+    }))
 }
 
 impl KeyFeed for LowLevelHook {
@@ -586,6 +596,16 @@ mod tests {
         for (vk, k) in [(VK_LEFT, Key::Left), (VK_RIGHT, Key::Right), (VK_UP, Key::Up), (VK_DOWN, Key::Down)] {
             assert_eq!(key_of(vk, 0x4B), k);
         }
+    }
+
+    #[test]
+    fn captured_keys_never_reach_local_start_or_switcher() {
+        for result in [1, -1, 42] {
+            assert_eq!(route_key(0, result, || panic!("captured key reached shell")), result);
+        }
+        assert_eq!(route_key(-1, 0, || panic!("negative hook code")), 0);
+        assert_eq!(route_key(0, 0, || true), 1);
+        assert_eq!(route_key(0, 0, || false), 0);
     }
 
     #[test]
