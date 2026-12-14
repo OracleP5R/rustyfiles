@@ -1,0 +1,32 @@
+# RustyFiles Flashlight – unsigned Windows test packages
+
+Use a clean x64 Windows VM, PowerShell 7.3+ and Microsoft App Installer (WinGet).
+Do not test alongside official RustyFiles: the package and update IDs differ but
+settings, running processes and shell registrations are not isolated. Installing
+can change file manager and dialog defaults. Snapshot the VM first.
+
+```powershell
+pwsh -File ./build-installer.ps1 -WhatIf
+pwsh -File ./build-installer.ps1
+pwsh -File ./build-installer.ps1 -Arch arm64
+```
+
+Review prompts or pass `-Yes` to approve dependencies. `-NoBootstrap` requires
+all tools including the local vpk tool to exist. WinGet checks manifest hashes;
+do not override verification failures. Use official Rustup (stable MSVC), VS 2022
+Desktop development with C++ and Windows SDK, .NET 8 SDK, and for cross builds
+LLVM clang and VS ARM64 tools. Reopen PowerShell after installing tools. Use
+Visual Studio Installer > Modify if an existing installation lacks components.
+Use a trusted checkout; Cargo build scripts and NuGet tools execute code.
+
+Each successful build replaces `target/installer/<arch>/` with Setup.exe and
+Portable.zip (product/channel prefixed), full update package and feed. Logs:
+`target/installer/build-<arch>.log`. No application installation or signing.
+
+Actions builds both architectures on the working branch push or manual dispatch
+(once workflow exists on default branch). Download windows-x64 / windows-arm64.
+Tests gate publication; rustfmt reports only. Fork feed: OracleP5R/rustyfiles
+(see installer.rs, settings_view.rs and release workflow guard). For publication
+only, after approval and review, use a fresh matching workspace version, e.g.
+`git tag v1.2.2` then `git push origin refs/tags/v1.2.2`. No delta generation.
+This packaging change alone does not implement the desktop effects.

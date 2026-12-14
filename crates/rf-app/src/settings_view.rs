@@ -6296,7 +6296,7 @@ const REPO_URL: &str = "https://github.com/gelenmedya/rustyfiles";
 const SITE_URL: &str = "https://rustyfiles.com";
 const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
 const ISSUES_URL: &str = "https://github.com/gelenmedya/rustyfiles/issues/new";
-const RELEASES_URL: &str = "https://github.com/gelenmedya/rustyfiles/releases";
+const RELEASES_URL: &str = "https://github.com/OracleP5R/rustyfiles/releases";
 
 /// The About page's top: the logo beside the name (the brand wordmark, as on rustyfiles.com and the speed test card), drawn once per
 /// theme at twice its size so it stays sharp up to 200 % scaling.
