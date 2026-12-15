@@ -3,7 +3,7 @@
 **Double-click `Build-Windows.cmd`** in a trusted, extracted checkout on x64
 Windows 10 (build 19041+, preferably 22H2) or Windows 11. Use a short local
 path such as `C:\src\rustyfiles`. No elevated terminal is needed. Approve missing
-PowerShell 7 and build dependencies when prompted, including any vendor license
+build dependencies when prompted, including any vendor license
 or UAC dialogs. The launcher opens the output folder, not the installer.
 If WinGet is absent, install Microsoft App Installer from the Store page that
 opens and rerun. If a reboot is requested, reboot and double-click again.
@@ -18,9 +18,9 @@ settings, running processes and shell registrations are not isolated. Installing
 can change file manager and dialog defaults. Snapshot the VM first.
 
 ```powershell
-pwsh -File ./build-installer.ps1 -WhatIf
-pwsh -File ./build-installer.ps1
-pwsh -File ./build-installer.ps1 -Arch arm64
+powershell.exe -File ./build-installer.ps1 -WhatIf
+powershell.exe -File ./build-installer.ps1
+powershell.exe -File ./build-installer.ps1 -Arch arm64
 ```
 
 Review prompts or pass `-Yes` to approve dependencies. `-NoBootstrap` requires
