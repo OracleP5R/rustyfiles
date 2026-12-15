@@ -686,7 +686,7 @@ pub struct Workspace {
     applied_backdrop: Option<crate::settings::BackdropPref>,
     /// The backdrop setting last seen: a change of it lets Glass try again after a failure.
     backdrop_pref_seen: Option<crate::settings::BackdropPref>,
-    /// A close fade owns the remaining lifetime of this window.
+    /// A deferred close owns the remaining lifetime of this window.
     closing: bool,
     /// This window's Glass: the HWND the engine was given (0: none), the tint it was given, and whether it failed (the window is on Mica).
     glass_hwnd: isize,
@@ -2839,11 +2839,18 @@ impl Workspace {
         if self.is_picker() || !crate::settings::animations() || rf_win::window::is_minimized(crate::look::window::hwnd_of(window)) {
             return true;
         }
-        // The native close callback only needs a shared Window. Return from
-        // WM_CLOSE before changing Win32 styles (which can re-enter GPUI).
+        // Keep the deferred close path, but leave the HWND at its original
+        // opacity for Windhawk's hide/destroy snapshot. A layered fade would
+        // give it an almost invisible last frame. Native fade is opt-in only.
+        let native_fade = std::env::var_os("RUSTYFILES_NATIVE_CLOSE_FADE").as_deref() == Some(std::ffi::OsStr::new("1"));
         let handle = window.window_handle();
         self.closing = true;
         cx.spawn(async move |_, cx| {
+            if !native_fade {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let _ = cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()));
+                return;
+            }
             let start = std::time::Instant::now();
             loop {
                 let alpha = close_alpha(start.elapsed().as_millis());
