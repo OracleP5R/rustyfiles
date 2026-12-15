@@ -1,0 +1,99 @@
+name: Sync upstream and release
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upstream-stable
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'OracleP5R/rustyfiles' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      revision: ${{ steps.sync.outputs.candidate }}
+      version: ${{ steps.sync.outputs.version }}
+      upstream: ${{ steps.sync.outputs.upstream }}
+      number: ${{ steps.pr.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge original main and advance fork patch version
+        id: sync
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/gelenmedya/rustyfiles.git refs/heads/main
+          python3 scripts/sync-upstream.py
+      - name: Open or reuse synchronization PR
+        id: pr
+        if: steps.sync.outputs.candidate != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ steps.sync.outputs.candidate }}
+          VERSION: ${{ steps.sync.outputs.version }}
+          SOURCE: ${{ steps.sync.outputs.upstream }}
+        run: |
+          branch="sync-upstream/$REV"
+          git push origin "$REV:refs/heads/$branch"
+          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --json number --jq '.[0].number // empty')
+          if [[ -z "$number" ]]; then
+            url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+              --title "Sync upstream for v$VERSION" --body "Source: https://github.com/gelenmedya/rustyfiles/commit/$SOURCE. Release gated on tests and both Windows packages.")
+            number=${url##*/}
+          fi
+          [[ $number =~ ^[0-9]+$ ]]
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: prepare
+    if: needs.prepare.outputs.revision != ''
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      revision: ${{ needs.prepare.outputs.revision }}
+  publish:
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ needs.prepare.outputs.number }}
+      REV: ${{ needs.prepare.outputs.revision }}
+      TAG: v${{ needs.prepare.outputs.version }}
+      SOURCE: ${{ needs.prepare.outputs.upstream }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-*
+          path: packages
+      - name: Check release assets and tested revision
+        run: |
+          for arch in x64 arm64; do
+            for suffix in '-Setup.exe' '-Portable.zip' '-full.nupkg'; do
+              test -s packages/windows-"$arch"/*"$suffix"
+            done
+          done
+          test -s packages/windows-x64/releases.win.json
+          test -s packages/windows-arm64/releases.win-arm64.json
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh pr view "$PR" --json baseRefName --jq .baseRefName)" = main
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then exit 1; fi
+      - name: Merge tested PR
+        run: gh pr merge "$PR" --merge --match-head-commit "$REV"
+      - name: Publish installer, portable and full Velopack updates
+        run: |
+          merged=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)
+          test "$(gh api "repos/$GH_REPO/git/commits/$merged" --jq .tree.sha)" = "$(gh api "repos/$GH_REPO/git/commits/$REV" --jq .tree.sha)"
+          shopt -s nullglob
+          gh release create "$TAG" --target "$merged" --latest --title "rustyfiles $TAG" \
+            --notes "Unsigned OracleP5R fork build. Upstream: https://github.com/gelenmedya/rustyfiles/commit/$SOURCE • Sync PR #$PR" \
+            packages/*/*-Setup.exe packages/*/*-Portable.zip packages/*/*.nupkg \
+            packages/*/releases.*.json packages/windows-x64/RELEASES*

@@ -77,3 +77,33 @@ If a window stays invisible in Explorer-less shell mode or ignores commands,
 set the user environment variable `RUSTYFILES_LEGACY_WINDOW_ACTIONS` to `1`
 and sign out and in to restore the previous minimize/restore path. Remove it
 and sign in again to re-enable caption commands.
+
+## Automatic upstream releases
+
+`Sync upstream and release` checks `gelenmedya/rustyfiles:main` daily at
+04:23 UTC and on manual dispatch from `main`. It batches all new commits
+(including prerelease development code) into one stable fork release. No new
+commit means no PR, build or tag. The fork increments its own patch number
+(e.g. 1.3.1 → 1.3.2), regardless of the upstream workspace version.
+
+Enable Actions and **Settings → Actions → General → Workflow permissions →
+Allow GitHub Actions to create and approve pull requests**. Leave the default
+token read-only. No PAT is required. Merge commits must be allowed. The bot
+does not approve its PR or bypass branch protection. Required human reviews,
+restricted tags, or independently required checks can block unattended runs.
+GitHub may disable scheduled runs after 60 days without repository activity.
+
+The sync keeps fork workflows, checks key customizations, opens a PR and runs
+Windows tests and both package builds on the candidate SHA with read-only
+permissions. Formatting is advisory. After merge it checks the merged tree and
+publishes the verified x64/ARM64 artifacts and Velopack feeds to a real latest
+release. This trusts upstream source, including its build dependencies; green
+checks do not prove desktop behavior or guarantee safe binaries.
+
+On failure inspect Actions → Sync upstream and release. Conflicts stop before
+pushing; merge upstream manually and resolve them without replacing the fork
+workflows or package identity. Failed builds leave the PR open. Close obsolete
+sync PRs if newer upstream changes supersede them. If publication fails *after*
+merge, check Releases for a draft or existing tag before retrying: the next
+scheduled run skips integrated commits. If neither exists, pushing the matching
+version tag on the tested merge triggers the existing release workflow.
