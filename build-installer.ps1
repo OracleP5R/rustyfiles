@@ -22,7 +22,7 @@ function Approve($action) {
     Write-Host $action
     if ($NoBootstrap -or (!$Yes -and (Read-Host 'Proceed? [y/N]') -ne 'y')) { throw "Install manually and rerun: $action" }
 }
-$packageId='OracleP5R.RustyFilesFlashlight'
+$packageId='rustyfiles'
 $target='x86_64-pc-windows-msvc'
 $channel='win'
 $components=@('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')

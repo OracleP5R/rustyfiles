@@ -12,10 +12,19 @@ blocked, ask your administrator for approval. See `target/installer/bootstrap.lo
 and `target/installer/build-x64.log`. For existing incomplete VS installations
 use Visual Studio Installer > Modify rather than uninstalling anything.
 
-Use a clean x64 Windows VM for testing.
-Do not test alongside official RustyFiles: the package and update IDs differ but
-settings, running processes and shell registrations are not isolated. Installing
-can change file manager and dialog defaults. Snapshot the VM first.
+**In-place replacement from 1.3.9:** this unsigned OracleP5R build uses the original
+`rustyfiles` Velopack ID and `%LOCALAPPDATA%\rustyfiles` installation, not a second
+copy. Keep the original installed. Settings and local data paths are unchanged.
+Updates inside the app still come from OracleP5R; installing an official build
+(including through a package manager) can replace the customizations.
+
+Test on a snapshot first. Back up `%APPDATA%\rustyfiles` and local data outside
+both install folders. Restore Explorer as shell, sign back in and exit both apps.
+If retiring `OracleP5R.RustyFilesFlashlight`, identify it by its uninstall registry
+key and path, not the display name or publisher. Remove only that legacy package
+before running the new Setup, as its uninstaller can reset shared integrations.
+Launch `%LOCALAPPDATA%\rustyfiles\current\rustyfiles.exe`, verify the version,
+shortcuts and settings, then re-enable integrations and the shell last.
 
 ```powershell
 powershell.exe -File ./build-installer.ps1 -WhatIf

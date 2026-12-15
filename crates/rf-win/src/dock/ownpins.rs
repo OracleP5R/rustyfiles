@@ -478,6 +478,22 @@ fn repair_taskbar_tab_icon(pin: &mut OwnPin) -> bool {
     true
 }
 
+// Only redirect folder launches from the retired side-by-side installation.
+// Never rewrite unrelated apps, portable installations or user shortcuts.
+fn retarget_folder(pin: &mut OwnPin, local: &Path, running: &Path) -> bool {
+    if !pin.is_folder() {
+        return false;
+    }
+    let LaunchRec::Exe { path, .. } = &mut pin.launch else { return false };
+    let launcher = |id: &str| local.join(id).join("current").join("rustyfiles.exe");
+    if !running.as_os_str().eq_ignore_ascii_case(launcher("rustyfiles").as_os_str())
+        || !path.as_os_str().eq_ignore_ascii_case(launcher("OracleP5R.RustyFilesFlashlight").as_os_str()) {
+        return false;
+    }
+    *path = running.to_path_buf();
+    true
+}
+
 /// Points the pins whose program moved to a newer version folder ([`relocated`]) at it: the program it starts and the program a
 /// running window is matched by and the icon file when it was the program. It also repairs a Firefox pin saved with a taskbartabs
 /// site picture. Writes the file when something changed. Blocks on disk so it belongs on a worker thread.
@@ -489,7 +505,11 @@ pub fn heal(path: &Path) -> usize {
         std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()).collect()).unwrap_or_default()
     };
     let mut changed = 0;
+    let install = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).zip(std::env::current_exe().ok());
     for pin in &mut file.pins {
+        if install.as_ref().is_some_and(|(local, running)| retarget_folder(pin, local, running)) {
+            changed += 1;
+        }
         if repair_taskbar_tab_icon(pin) {
             log::info!("dock: the pin of {} got its own icon back", pin.name);
             changed += 1;
@@ -631,6 +651,19 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rf-dockpins-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn legacy_folder_launcher_follows_the_in_place_install_only_once() {
+        let local = Path::new("Local");
+        let old = local.join("OracleP5R.RustyFilesFlashlight").join("current").join("rustyfiles.exe");
+        let new = local.join("rustyfiles").join("current").join("rustyfiles.exe");
+        let folder = |exe| OwnPin::folder(Path::new("D:/My Files"), "My Files".into(), exe);
+        let mut pin = folder(old);
+        assert!(!retarget_folder(&mut pin, local, Path::new("portable/rustyfiles.exe")));
+        assert!(retarget_folder(&mut pin, local, &new));
+        assert!(!retarget_folder(&mut pin, local, &new));
+        assert_eq!(pin, folder(new));
     }
 
     #[test]

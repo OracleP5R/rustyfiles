@@ -68,7 +68,8 @@ def prepare():
     stamp(new)
     for path, marker in [
         ('crates/rf-app/src/installer.rs', 'https://github.com/OracleP5R/rustyfiles'),
-        ('crates/rf-app/src/installer.rs', 'velopack.OracleP5R.RustyFilesFlashlight'),
+        ('crates/rf-app/src/installer.rs', 'pub const APP_ID: &str = "velopack.rustyfiles";'),
+        ('build-installer.ps1', "$packageId='rustyfiles'"),
         ('crates/rf-app/src/shell/desktop/view.rs', 'desktop_flashlight'),
         ('crates/rf-app/src/shell/desktop/view.rs', 'desktop_hide_arrows'),
         ('crates/rf-win/src/switcher/hook.rs', 'route_key('),
