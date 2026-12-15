@@ -16,9 +16,9 @@ impl Light {
         Self {
             idle: f32::from(idle) / 255.,
             active: f32::from(s.desktop_active_alpha.clamp(idle, 255)) / 255.,
-            radius: f32::from(s.desktop_light_radius.clamp(1, 2000)) * scale.max(1) as f32 / 100.,
-            delay: s.desktop_idle_ms.min(10000).into(),
-            fade: s.desktop_fade_ms.min(10000).into(),
+            radius: f32::from(s.desktop_light_radius.clamp(10, 2000)) * scale.max(1) as f32 / 100.,
+            delay: s.desktop_idle_ms.min(5000).into(),
+            fade: s.desktop_fade_ms.min(5000).into(),
         }
     }
 
@@ -50,6 +50,21 @@ mod tests {
         assert_eq!(l.alpha(150., l.strength(900)), 0.25);
         assert_eq!(l.alpha(301., 1.), 0.);
         assert_eq!(l.strength(1300), 0.);
+    }
+
+    #[test]
+    fn imported_values_respect_slider_limits() {
+        let s = Settings {
+            desktop_light_radius: u16::MAX,
+            desktop_idle_ms: u16::MAX,
+            desktop_fade_ms: u16::MAX,
+            ..Default::default()
+        };
+        let light = Light::new(&s, 200);
+        assert_eq!(light.radius, 4000.);
+        assert_eq!(light.strength(5000), 1.);
+        assert_eq!(light.strength(7500), 0.5);
+        assert_eq!(light.strength(10000), 0.);
     }
 
     #[test]

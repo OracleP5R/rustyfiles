@@ -2830,33 +2830,39 @@ impl Workspace {
 
     /// Return true to close immediately. Otherwise consume WM_CLOSE and finish
     /// through GPUI after the last frame, without recursively posting WM_CLOSE.
-    fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn prepare_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return false;
         }
         self.save_session(window, cx);
         Self::release_preview_host(window);
-        if self.is_picker() || !crate::settings::animations() || !rf_win::window::closing_alpha(crate::look::window::hwnd_of(window), 255) {
+        if self.is_picker() || !crate::settings::animations() || rf_win::window::is_minimized(crate::look::window::hwnd_of(window)) {
             return true;
         }
+        // The native close callback only needs a shared Window. Return from
+        // WM_CLOSE before changing Win32 styles (which can re-enter GPUI).
+        let handle = window.window_handle();
         self.closing = true;
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let start = std::time::Instant::now();
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(12)).await;
                 let alpha = close_alpha(start.elapsed().as_millis());
-                let more = this.update_in(cx, |_, window, _| {
-                    if alpha == 0 || !rf_win::window::closing_alpha(crate::look::window::hwnd_of(window), alpha) {
-                        window.remove_window();
-                        return false;
-                    }
-                    true
+                let more = cx.update(|cx| {
+                    handle.update(cx, |_, window, _| {
+                        if alpha == 0 || !rf_win::window::closing_alpha(crate::look::window::hwnd_of(window), alpha) {
+                            window.remove_window();
+                            return false;
+                        }
+                        true
+                    })
                 });
                 if !matches!(more, Ok(true)) {
                     break;
                 }
+                cx.background_executor().timer(std::time::Duration::from_millis(12)).await;
             }
-        }).detach();
+        })
+        .detach();
         false
     }
 

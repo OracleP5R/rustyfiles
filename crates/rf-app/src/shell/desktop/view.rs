@@ -117,6 +117,7 @@ enum Look {
 
 /// What `render` works out once for all tiles.
 struct Frame {
+    light: super::flashlight::Light,
     strength: f32,
     p: Palette,
     tl: TileLayout,
@@ -214,7 +215,7 @@ pub struct DesktopView {
     /// Whether a file operation was running at the last Status Center change (the bin's icon is read again when this turns off).
     pub(super) ops_busy: bool,
     light_task: Option<Task<()>>,
-    spotlight: Option<((i32, i32), Instant)>,
+    spotlight: Option<((i32, i32), Instant, u64)>,
     pub(super) light_hidden: bool,
     save_task: Option<Task<()>>,
     pub(super) load_note: Option<String>,
@@ -936,14 +937,41 @@ impl DesktopView {
 
     pub(super) fn reveal(&mut self, pt: (i32, i32), cx: &mut Context<Self>) {
         let s = cx.global::<crate::settings::Settings>();
-        if !s.desktop_flashlight || self.light_hidden { return; }
+        if !s.desktop_flashlight || self.light_hidden {
+            return;
+        }
         let delay = super::flashlight::Light::new(s, self.scale_percent()).delay;
-        self.spotlight = Some((pt, Instant::now()));
-        // Dropping the previous task cancels its one-shot wakeup.
-        self.light_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(delay)).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }));
+        // Keep the deadline paired with its timer. Changing the idle slider
+        // while waiting must not leave a spotlight with no future wakeup.
+        if self.spotlight.is_some_and(|(_, _, old_delay)| old_delay != delay) {
+            self.light_task = None;
+        }
+        self.spotlight = Some((pt, Instant::now(), delay));
+        // Schedule at most one wakeup for a burst of pointer events. When it
+        // fires, sleep only until the latest deadline, never on a fixed tick.
+        if delay == 0 {
+            self.light_task = None;
+        } else if self.light_task.is_none() {
+            self.light_task = Some(cx.spawn(async move |this, cx| {
+                let mut wait = Duration::from_millis(delay);
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    let next = this.update(cx, |v, cx| {
+                        if let Some((_, at, delay)) = v.spotlight {
+                            let left = Duration::from_millis(delay).saturating_sub(at.elapsed());
+                            if !left.is_zero() {
+                                return Some(left);
+                            }
+                        }
+                        v.light_task = None;
+                        cx.notify();
+                        None
+                    });
+                    let Ok(Some(left)) = next else { break };
+                    wait = left;
+                }
+            }));
+        }
         cx.notify();
     }
 
@@ -1012,13 +1040,12 @@ impl DesktopView {
         } else if selected {
             1.
         } else {
-            let light = super::flashlight::Light::new(s, self.scale_percent());
-            let distance = self.spotlight.map_or(f32::INFINITY, |((mx, my), _)| {
+            let distance = self.spotlight.map_or(f32::INFINITY, |((mx, my), _, _)| {
                 let dx = (r.left + icon_x as i32 - mx) as f32 + tl.icon as f32 / 2.;
                 let dy = (r.top + icon_y as i32 - my) as f32 + tl.icon as f32 / 2.;
                 dx.hypot(dy)
             });
-            light.alpha(distance, frame.strength)
+            frame.light.alpha(distance, frame.strength)
         };
         let hide_label = s.desktop_flashlight && s.desktop_hide_labels && !selected && renaming.is_none();
         let badge: Option<AnyElement> = names::arrow(&it.name, it.is_virtual(), it.is_dir, s.desktop_hide_arrows).then(|| {
@@ -1211,16 +1238,17 @@ impl Render for DesktopView {
         self.map = if self.cover.is_some() { Mapping::full(canvas_px, window.scale_factor()) } else { Mapping::new(canvas_px, (vw, vh), window.scale_factor()) };
         let (sw, sh) = self.map.shown_size();
         let mut strength = 0.;
-        let (show_ext, thumbs, radius) = {
+        let (show_ext, thumbs, radius, light) = {
             let settings = cx.global::<crate::settings::Settings>();
+            let mut light = super::flashlight::Light::new(settings, self.scale_percent());
             if !settings.desktop_flashlight || !settings.desktop_double_click {
                 self.light_hidden = false;
             }
             if !settings.desktop_flashlight || self.light_hidden {
                 self.spotlight = None;
                 self.light_task = None;
-            } else if let Some((_, at)) = self.spotlight {
-                let light = super::flashlight::Light::new(settings, self.scale_percent());
+            } else if let Some((_, at, delay)) = self.spotlight {
+                light.delay = delay;
                 let elapsed = at.elapsed().as_millis() as u64;
                 strength = light.strength(elapsed);
                 if elapsed >= light.delay && strength > 0. {
@@ -1229,7 +1257,7 @@ impl Render for DesktopView {
                     self.spotlight = None;
                 }
             }
-            (settings.show_extensions, settings.show_thumbnails, f32::from(settings.desktop_corner_radius))
+            (settings.show_extensions, settings.show_thumbnails, f32::from(settings.desktop_corner_radius), light)
         };
         let live_wallpaper = self.cover.is_some() && self.live_active;
         if live_wallpaper {
@@ -1241,7 +1269,7 @@ impl Render for DesktopView {
         }
 
         let frame = match (self.tl, self.backend.as_ref()) {
-            (Some(tl), Some(b)) => Some(Frame { strength, p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
+            (Some(tl), Some(b)) => Some(Frame { light, strength, p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
             _ => None,
         };
 

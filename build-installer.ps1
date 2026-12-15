@@ -22,6 +22,7 @@ function Approve($action) {
     Write-Host $action
     if ($NoBootstrap -or (!$Yes -and (Read-Host 'Proceed? [y/N]') -ne 'y')) { throw "Install manually and rerun: $action" }
 }
+$packageId='OracleP5R.RustyFilesFlashlight'
 $target='x86_64-pc-windows-msvc'
 $channel='win'
 $components=@('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
@@ -120,14 +121,24 @@ try {
     if (!$PSNativeCommandArgumentPassing -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
         $hook=$hook.Replace('"','\"')
     }
-    $options=@('pack','-u','OracleP5R.RustyFilesFlashlight','-v',$version,'-o',$out,'-p',$stage,'-e','rustyfiles.exe','--packTitle','rustyfiles','--packAuthors','OracleP5R','-i','crates/rf-app/assets/rustyfiles.ico','-s','crates/rf-app/assets/splash.gif','--splashProgressColor','#ff6a1a','--signTemplate',$hook)
+    $options=@('pack','-u',$packageId,'-v',$version,'-o',$out,'-p',$stage,'-e','rustyfiles.exe','--packTitle','rustyfiles','--packAuthors','OracleP5R','-i','crates/rf-app/assets/rustyfiles.ico','-s','crates/rf-app/assets/splash.gif','--splashProgressColor','#ff6a1a','--signTemplate',$hook)
     if ($Arch -eq 'arm64') { $options+=@('-r',$channel,'-c',$channel) }
     Run $vpk $options
     foreach ($pattern in '*-Setup.exe','*-full.nupkg',"releases.$channel.json",'*-Portable.zip') {
-        if (!(Test-Path "$out/$pattern")) { throw "Missing $pattern" }
+        $files = @(Get-ChildItem -LiteralPath $out -Filter $pattern -File)
+        if ($files.Count -ne 1 -or $files[0].Length -eq 0) { throw "Expected one non-empty $pattern" }
+    }
+    # Cross-check what installed clients will download, not just file presence.
+    $feed = Get-Content -LiteralPath "$out/releases.$channel.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $full = @($feed.Assets | Where-Object { $_.Type -eq 'Full' })
+    $package = Get-ChildItem -LiteralPath $out -Filter '*-full.nupkg' -File
+    if ($full.Count -ne 1 -or $full[0].PackageId -ne $packageId -or $full[0].Version -ne $version -or
+        $full[0].FileName -cne $package.Name -or $full[0].Size -ne $package.Length -or
+        $full[0].SHA256 -ne (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash) {
+        throw "Invalid update feed or package for $packageId $version ($channel)"
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip=[IO.Compression.ZipFile]::OpenRead((Get-Item "$out/*-Portable.zip").FullName)
+    $zip=[IO.Compression.ZipFile]::OpenRead((Get-ChildItem -LiteralPath $out -Filter '*-Portable.zip' -File).FullName)
     try {
         # Velopack can name the root stub after the package rather than the
         # main executable. Verify its contents, never a nested current/ binary.
