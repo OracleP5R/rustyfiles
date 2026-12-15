@@ -225,6 +225,10 @@ pub struct Feedback {
 /// pinned has its group's. (The pin's name is its identity, not its launch: the launch changes under a pin when the dock's list is read
 /// again from its own copy of the shortcut.)
 pub fn key_of(app: &rf_win::dock::DockApp) -> String {
+    // Two folders can have the same display name but different targets.
+    if app.key.starts_with(rf_win::dock::ownpins::FOLDER_ID) {
+        return app.key.clone();
+    }
     if app.pinned { format!("pin:{}", app.name.to_lowercase()) } else { format!("run:{}", app.key) }
 }
 
@@ -234,7 +238,9 @@ impl Feedback {
         let e = self.entries.entry(key.to_string()).or_insert(Entry { motion: None, starting: None, failed: None });
         // (a new click answers the old failure)
         e.failed = None;
-        if answer == Answer::Start {
+        // A folder opens in RustyFiles, not a window with the folder pin's
+        // identity. Waiting for that window would swallow clicks for 10 seconds.
+        if answer == Answer::Start && !key.starts_with(rf_win::dock::ownpins::FOLDER_ID) {
             e.starting = Some(now);
         }
         e.motion = animate.then(|| (Motion::of(answer), now));
@@ -558,6 +564,19 @@ mod tests {
         assert_eq!(posed_box(x, w, bottom, -DIP_DEPTH, 0.0, 0.0), [x, bottom - w, w, w + DIP_DEPTH]);
         assert_eq!(posed_box(x, w, bottom, 0.0, 0.0, -0.07), rest);
         assert_eq!(posed_box(x, w, bottom, 0.0, 0.0, 0.0), rest, "an icon at rest covers its cell");
+    }
+
+    #[test]
+    fn folders_do_not_wait_for_an_app_window() {
+        use rf_win::dock::{DockApp, IconSource};
+        let mut app = DockApp { key: "rustyfiles:folder:c:/a/work".into(), name: "Work".into(), pinned: true,
+            launch: None, icon: IconSource::Window(0), windows: vec![], active: false };
+        let key = key_of(&app);
+        app.key = "rustyfiles:folder:c:/b/work".into();
+        assert_ne!(key, key_of(&app));
+        let mut feedback = Feedback::default();
+        feedback.click(&key, Answer::Start, 0, true);
+        assert!(!feedback.start_pending(&key, 100));
     }
 
     #[test]

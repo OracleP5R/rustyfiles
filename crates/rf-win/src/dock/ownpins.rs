@@ -56,7 +56,27 @@ pub struct OwnPin {
     pub icon: IconRec,
 }
 
+pub const FOLDER_ID: &str = "rustyfiles:folder:";
+
 impl OwnPin {
+    /// Folder pins share a launcher, never an app identity. Normalize separators
+    /// without touching the filesystem (the folder may be on a network share).
+    pub fn folder(folder: &Path, name: String, launcher: PathBuf) -> Self {
+        let folder: PathBuf = folder.components().collect();
+        let args = super::launch::quote_all(std::slice::from_ref(&folder));
+        Self {
+            name,
+            aumid: Some(format!("{FOLDER_ID}{}", folder.to_string_lossy().to_lowercase())),
+            exe: None,
+            launch: LaunchRec::Exe { path: launcher, args },
+            icon: IconRec::File { path: folder },
+        }
+    }
+
+    fn is_folder(&self) -> bool {
+        self.aumid.as_deref().is_some_and(|id| id.starts_with(FOLDER_ID))
+    }
+
     pub fn from_pinned(p: &PinnedApp) -> OwnPin {
         OwnPin {
             name: p.name.clone(),
@@ -181,21 +201,26 @@ impl PinFile {
     pub fn find(&self, app: &DockApp) -> Option<usize> {
         let key = app.key.to_lowercase();
         let same = |f: &dyn Fn(&OwnPin) -> bool| self.pins.iter().position(f);
-        same(&|p| p.aumid.as_deref() == Some(key.as_str()))
+        let exact = same(&|p| p.aumid.as_deref() == Some(key.as_str()));
+        // A stale folder menu must not unpin another folder or the file manager.
+        if key.starts_with(FOLDER_ID) {
+            return exact;
+        }
+        exact
             .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str())))
             .or_else(|| {
                 let theirs = match &app.launch {
                     Some(Launch::Exe { path, .. }) | Some(Launch::Link(path)) => Some(path.to_string_lossy().to_lowercase()),
                     _ => None,
                 }?;
-                same(&|p| p.program().as_deref() == Some(theirs.as_str()))
+                same(&|p| !p.is_folder() && p.program().as_deref() == Some(theirs.as_str()))
             })
             .or_else(|| {
                 // The name is the weakest evidence: a different program with the same name (a second build of the same app, a copy)
                 // must not count as pinned. It is used only for an app the dock itself already shows as pinned (the dock matched it
                 // to a pin by rules this file cannot see, such as "any of its windows' programs"), to find which pin that was.
                 let name = app.name.trim().to_lowercase();
-                (app.pinned && !name.is_empty()).then(|| same(&|p| p.name.trim().to_lowercase() == name)).flatten()
+                (app.pinned && !name.is_empty()).then(|| same(&|p| !p.is_folder() && p.name.trim().to_lowercase() == name)).flatten()
             })
     }
 
@@ -606,6 +631,32 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rf-dockpins-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn folder_pins_do_not_alias_each_other_or_the_launcher() {
+        let exe = PathBuf::from(r"C:\Apps\rustyfiles.exe");
+        let folder = |path: &str| OwnPin::folder(Path::new(path), "Work".into(), exe.clone());
+        let mut pins = PinFile::default();
+        let first = folder(r"C:\A\Work");
+        let second = folder(r"C:\B\Work");
+        let app = dock_app("Work", "rustyfiles", Some(Launch::Exe { path: exe.clone(), args: String::new() }), true);
+        let selected = dock_app("Work", second.aumid.as_deref().unwrap(), Some(second.to_pinned().launch), true);
+        assert!(pins.pin_custom(first.clone()));
+        assert!(!pins.pin_custom(folder(r"c:\a\WORK")));
+        assert!(pins.pin_custom(second));
+        assert!(!pins.unpin(&app));
+        assert!(pins.unpin(&selected));
+        assert!(!pins.unpin(&selected));
+        assert_eq!(pins.pins, vec![first]);
+    }
+
+    #[test]
+    fn folder_arguments_escape_drive_roots_and_preserve_spaces() {
+        for (dir, expected) in [(r"D:\", r#""D:\\""#), (r"C:\Mi música", r#""C:\Mi música""#)] {
+            let pin = OwnPin::folder(Path::new(dir), dir.into(), "rustyfiles.exe".into());
+            assert!(matches!(pin.launch, LaunchRec::Exe { args, .. } if args == expected));
+        }
     }
 
     #[test]
