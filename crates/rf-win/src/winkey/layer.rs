@@ -154,9 +154,11 @@ impl KeyLayer {
             let shift_only = k.mods.shift() && !k.mods.ctrl() && !alt;
             match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, shell_combos) {
                 WinOutcome::Tap if win_key => {
-                    // the mask goes in BEFORE the release is let through; in log-only mode nothing is sent
-                    self.send_mask(log_only);
-                    self.shared.post(Posted::StartTap);
+                    // An elevated foreground app can block the mask. In that case
+                    // leave Start to Windows, without swallowing the physical Win-up.
+                    if self.send_mask(log_only) {
+                        self.shared.post(Posted::StartTap);
+                    }
                 }
                 WinOutcome::Combo(c)
                     if (shell_combos && c != super::machine::Combo::Search)
@@ -238,10 +240,12 @@ impl KeyLayer {
         self.shared.post(Posted::Chord { effect, seq: self.seq });
     }
 
-    fn send_mask(&self, log_only: bool) {
-        if !log_only && !self.mask.send() {
-            self.shared.note_mask_failed();
+    fn send_mask(&self, log_only: bool) -> bool {
+        if log_only || self.mask.send() {
+            return true;
         }
+        self.shared.note_mask_failed();
+        false
     }
 
     /// Keeps what the layer believes about the tracked keys (the Windows keys and Alt, which are never swallowed). The keyboard's own
@@ -841,13 +845,19 @@ mod tests {
     }
 
     #[test]
-    fn a_mask_the_system_refuses_is_counted_and_the_layer_goes_on() {
-        let mut r = rig();
-        r.mask.refuse.store(true, std::sync::atomic::Ordering::Relaxed);
-        r.win_down(VK_LWIN);
-        assert!(!r.win_up(VK_LWIN), "the release still passes");
-        assert_eq!(r.shared.mask_failures(), 1);
-        assert_eq!(r.posted(), vec![Posted::StartTap]);
+    fn refused_start_mask_leaves_windows_in_charge_and_recovers_on_the_next_tap() {
+        for key in [VK_LWIN, VK_RWIN] {
+            let mut r = rig();
+            r.mask.refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(!r.win_down(key));
+            assert!(!r.win_up(key));
+            assert_eq!(r.shared.mask_failures(), 1);
+            assert!(r.posted().is_empty(), "do not open a second Start menu");
+            r.mask.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+            assert!(!r.win_down(key));
+            assert!(!r.win_up(key));
+            assert_eq!(r.posted(), vec![Posted::StartTap]);
+        }
     }
 
     #[test]
