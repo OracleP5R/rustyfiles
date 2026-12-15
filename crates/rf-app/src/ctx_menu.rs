@@ -2512,11 +2512,6 @@ fn folder_dock_item(dir: &std::path::Path) -> Option<Item> {
     }
     let folder = dir.to_path_buf();
     Some(Item::action(t!("Dock'a sabitle"), icon(L::Pin), move |_, cx| {
-        // Downloads already has its own place, even when hidden.
-        if rf_win::known::KnownFolder::Downloads.path().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(folder.as_os_str())) {
-            crate::settings::update(cx, |s| s.dock_hide_downloads = false);
-            return;
-        }
         let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
         crate::dock::own_pins::pin_desktop_path(folder.clone(), true, name, cx);
     }))

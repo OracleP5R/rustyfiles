@@ -139,7 +139,21 @@ pub fn pin_desktop_virtual(kind: rf_core::desktop::virtuals::VirtualKind, name: 
 /// Pins a desktop shortcut (`.lnk`), executable (`.exe`), or folder to the dock's pin list.
 pub fn pin_desktop_path(path: PathBuf, is_dir: bool, name: String, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let done = cx.background_executor().spawn(async move { apply_desktop_path(&path, is_dir, name) }).await;
+        // Known folders may be redirected. Resolve Downloads off the UI thread
+        // for both desktop and file-manager requests, before seeding custom pins.
+        let result = cx.background_executor().spawn(async move {
+            if is_dir && rf_win::known::KnownFolder::Downloads.path().is_some_and(|downloads| {
+                downloads.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                    .eq(path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()))
+            }) {
+                return None;
+            }
+            Some(apply_desktop_path(&path, is_dir, name))
+        }).await;
+        let Some(done) = result else {
+            cx.update(|cx| crate::settings::update(cx, |s| s.dock_hide_downloads = false));
+            return;
+        };
         match done {
             Ok(Changed::Written) => {
                 log::info!("dock: pinned desktop item to the dock's own pin list");
@@ -189,13 +203,7 @@ fn apply_desktop_path(path: &std::path::Path, is_dir: bool, name: String) -> Res
     use ownpins::{IconRec, LaunchRec, OwnPin};
     if is_dir {
         let exe = std::env::current_exe().map_err(|e| ownpins::ChangeError::Disk(e.to_string()))?;
-        let pin = OwnPin {
-            name,
-            aumid: Some(format!("rustyfiles:folder:{}", path.to_string_lossy().to_lowercase())),
-            exe: None,
-            launch: LaunchRec::Exe { path: exe, args: format!("\"{}\"", path.display()) },
-            icon: IconRec::File { path: path.to_path_buf() },
-        };
+        let pin = OwnPin::folder(path, name, exe);
         return apply_with(|f| f.pin_custom(pin));
     }
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();

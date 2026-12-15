@@ -58,7 +58,7 @@ fn after(first: &str, rest: &str) -> String {
 
 /// Paths as arguments: each in quotes. A path that ends in a backslash (a drive's root, `C:\`) gets a second one, or the closing
 /// quote would be read as a quote character (`"C:\"` is `C:"` to the program).
-fn quote_all(files: &[std::path::PathBuf]) -> String {
+pub(super) fn quote_all(files: &[std::path::PathBuf]) -> String {
     files
         .iter()
         .map(|f| {
