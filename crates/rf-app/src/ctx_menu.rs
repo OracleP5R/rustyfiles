@@ -548,6 +548,9 @@ impl FolderView {
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
             })));
         }
+        if single_dir && !in_archive {
+            v.extend(folder_dock_item(&target_dir));
+        }
         match pin_kind(items, single_dir).filter(|_| mp.pin) {
             Some(false) => {
                 let d = target_dir.clone();
@@ -907,6 +910,9 @@ impl FolderView {
         // HyperDownload installed: a link downloaded into this folder (it was only in the command palette)
         if !in_archive && !rf_win::ftp::is_remote(dir) && crate::addons::installed(crate::hyperdownload::ID).is_some() {
             v.push(Item::action(t!("Bağlantıdan indir…"), icon(L::Download), act(me, |v, w, cx| v.download_from_link(w, cx))));
+        }
+        if !in_archive {
+            v.extend(folder_dock_item(dir));
         }
         let d = dir.to_path_buf();
         v.push(Item::action(t!("Kenar çubuğuna sabitle"), icon(L::Pin), act(me, move |v, _, cx| v.pin(d.clone(), cx))));
@@ -2497,6 +2503,23 @@ fn group_twins(children: &[Vec<Option<String>>], classic: &[Option<String>], pre
 /// A title as [`twins`] compares it: without access keys, case, and a trailing ellipsis.
 fn plain_title(s: &str) -> String {
     strip_bracket_key(&s.replace('&', "")).trim().trim_end_matches("...").trim_end_matches('…').trim().to_lowercase()
+}
+
+/// Use the desktop's persistent folder pins, not Windows taskbar shortcuts.
+fn folder_dock_item(dir: &std::path::Path) -> Option<Item> {
+    if !dir.is_absolute() || rf_win::ftp::is_remote(dir) {
+        return None;
+    }
+    let folder = dir.to_path_buf();
+    Some(Item::action(t!("Dock'a sabitle"), icon(L::Pin), move |_, cx| {
+        // Downloads already has its own place, even when hidden.
+        if rf_win::known::KnownFolder::Downloads.path().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(folder.as_os_str())) {
+            crate::settings::update(cx, |s| s.dock_hide_downloads = false);
+            return;
+        }
+        let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+        crate::dock::own_pins::pin_desktop_path(folder.clone(), true, name, cx);
+    }))
 }
 
 /// Whether "Pin to sidebar" is offered for `items`, and how: `Some(false)` for one folder, `Some(true)` for one `.lnk` shortcut (its
