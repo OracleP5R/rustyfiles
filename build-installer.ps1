@@ -24,6 +24,10 @@ if ($Arch -eq 'arm64') {
     $channel='win-arm64'
     $components+='Microsoft.VisualStudio.Component.VC.Tools.ARM64'
 }
+# Refresh this process only: Explorer may still have the pre-install environment.
+$env:Path = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'),
+    [Environment]::GetEnvironmentVariable('Path','User'), "$HOME\.cargo\bin",
+    "$env:ProgramFiles\dotnet", "$env:ProgramFiles\LLVM\bin", "$HOME\.dotnet\tools") -join ';'
 $missing=@()
 if (!(Get-Command rustup -ErrorAction Ignore)) { $missing+='Rustlang.Rustup' }
 if (!(Get-Command dotnet -ErrorAction Ignore) -or !(dotnet --list-sdks | Select-String '^8\.')) { $missing+='Microsoft.DotNet.SDK.8' }
@@ -79,6 +83,12 @@ try {
     $root=Join-Path $PWD 'target/installer'
     $tool="$root/vpk-1.2.161"
     $vpk="$tool/vpk.exe"
+    if (!(Test-Path $vpk)) {
+        $existing = Get-Command vpk.exe -CommandType Application -ErrorAction Ignore
+        if ($existing -and ((& $existing.Source --version) -match '\b1\.2\.161\b') -and $LASTEXITCODE -eq 0) {
+            $vpk = $existing.Source
+        }
+    }
     if (!(Test-Path $vpk)) {
         Approve 'Install vpk 1.2.161 locally from NuGet.org'
         $config="$root/NuGet.Config"
