@@ -129,11 +129,32 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead((Get-Item "$out/*-Portable.zip").FullName)
     try {
-        $stream=$zip.GetEntry('rustyfiles.exe').Open()
-        try { $hash=(Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
-        if ($hash -ne (Get-FileHash $launcher).Hash) { throw 'Wrong portable launcher' }
+        # Velopack can name the root stub after the package rather than the
+        # main executable. Verify its contents, never a nested current/ binary.
+        $entries = @($zip.Entries | Where-Object { $_.FullName -match '^[^/\\]+\.exe$' })
+        $names = $entries.FullName -join ', '
+        Write-Host "Portable root executables: $names"
+        $expected = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash
+        $verified = $false
+        foreach ($entry in $entries) {
+            $stream = $entry.Open()
+            try {
+                $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+            } finally { $stream.Dispose() }
+            if ($hash -eq $expected) {
+                Write-Host "Verified portable launcher: $($entry.FullName)"
+                $verified = $true
+                break
+            }
+        }
+        if (!$verified) { throw "No root executable matched the launcher SHA256 ($expected). Found: [$names]" }
     } finally { $zip.Dispose() }
     Get-ChildItem $out
+} catch {
+    Write-Host "Build failed: $($_.Exception.Message)"
+    Write-Host $_.InvocationInfo.PositionMessage
+    Write-Host $_.ScriptStackTrace
+    throw
 } finally {
     if ($logging) { Stop-Transcript | Out-Null }
     Pop-Location
