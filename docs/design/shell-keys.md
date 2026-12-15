@@ -179,7 +179,7 @@ through; the release is being processed and not yet committed, so the mask lands
 NOT RUN HERE. If the first live test shows both Starts opening, the mask is landing after the release; the alternative is to swallow
 the real release and send "E8 down, E8 up, Win up" in one call, which this increment does NOT do because a refused injection
 (UIPI, an elevated window in front) would leave the Windows key stuck down. A mask the system refuses is counted and logged
-("the system did not take the mask key"); Windows' Start then opens as well.
+("the system did not take the mask key"); for a bare tap the layer skips its own Start toggle and leaves the release to Windows. The next tap retries normally.
 
 ## Log-only mode
 
