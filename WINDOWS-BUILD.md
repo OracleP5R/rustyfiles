@@ -88,6 +88,12 @@ set the user environment variable `RUSTYFILES_LEGACY_WINDOW_ACTIONS` to `1`
 and sign out and in to restore the previous minimize/restore path. Remove it
 and sign in again to re-enable caption commands.
 
+RustyFiles leaves the closing window at its original opacity by default so
+Windhawk can capture it. Test X, Alt+F4 and Ctrl+W on the last tab (set last
+tab to close the window). Without an external animator, optionally set
+`RUSTYFILES_NATIVE_CLOSE_FADE=1` and restart RustyFiles for the built-in fade.
+Leave this unset with Windhawk to avoid fading before its snapshot.
+
 ## Automatic upstream releases
 
 `Sync upstream and release` checks `gelenmedya/rustyfiles:main` daily at
