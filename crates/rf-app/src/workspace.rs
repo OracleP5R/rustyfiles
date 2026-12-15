@@ -9605,15 +9605,6 @@ fn close_alpha(elapsed_ms: u128) -> u8 {
     (255.0 * (1.0 - t * t * (3.0 - 2.0 * t))).round() as u8
 }
 
-#[test]
-fn close_fade_is_bounded_and_monotone() {
-    assert_eq!(close_alpha(0), 255);
-    assert_eq!(close_alpha(90), 128);
-    assert_eq!(close_alpha(180), 0);
-    assert_eq!(close_alpha(u128::MAX), 0);
-    assert!((1..=180).all(|ms| close_alpha(ms) <= close_alpha(ms - 1)));
-}
-
 impl Drop for Workspace {
     fn drop(&mut self) {
         // the window closed
@@ -10828,12 +10819,21 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, tab_hints, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
+    use super::{breadcrumbs, close_alpha, format_selection_status, look_pair, parse_location, tab_hints, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
     use crate::folder_view::SelectionDuration;
     use crate::t;
     use crate::workspace::tab_terminal_dir;
     use rf_core::Location;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn close_fade_is_bounded_and_monotone() {
+        assert_eq!(close_alpha(0), 255);
+        assert_eq!(close_alpha(90), 128);
+        assert_eq!(close_alpha(180), 0);
+        assert_eq!(close_alpha(u128::MAX), 0);
+        assert!((1..=180).all(|ms| close_alpha(ms) <= close_alpha(ms - 1)));
+    }
 
     #[test]
     fn space_compares_two_selected_files_only() {
