@@ -17,7 +17,12 @@ jobs:
       # Existing sources are not rustfmt-clean. Report drift without rewriting upstream.
       - run: cargo fmt --all -- --check
         continue-on-error: true
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked 2>&1 | Tee-Object -FilePath test.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-diagnostics
+          path: test.log
   package:
     runs-on: windows-latest
     strategy:
@@ -34,6 +39,11 @@ jobs:
           targets: aarch64-pc-windows-msvc
       - run: ./build-installer.ps1 -Yes -Arch ${{ matrix.arch }}
         shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-diagnostics-${{ matrix.arch }}
+          path: target/installer/*.log
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.arch }}
