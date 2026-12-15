@@ -1,18 +1,20 @@
-name: Flashlight Windows packages
+name: Build and publish Windows release
 on:
   workflow_dispatch:
   push:
-    branches: ['arena/db9f9e24-rustyfiles']
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: [main]
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   verify:
+    if: github.repository == 'OracleP5R/rustyfiles' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/windows-build.yml
     with:
       revision: ${{ github.sha }}
   release:
-    if: github.repository == 'OracleP5R/rustyfiles' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -26,7 +28,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          for arch in x64 arm64; do
+            for suffix in '-Setup.exe' '-Portable.zip' '-full.nupkg'; do
+              test -s packages/windows-"$arch"/*"$suffix"
+            done
+          done
+          version_of() {
+            jq -er '.Assets[] | select(.Type == "Full" and .PackageId == "rustyfiles") | .Version' "$1"
+          }
+          version=$(version_of packages/windows-x64/releases.win.json)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          test "$version" = "$(version_of packages/windows-arm64/releases.win-arm64.json)"
+          tag="v$version"
+          if [[ $(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded build of $GITHUB_SHA"
+            exit 0
+          fi
+          if gh release view "$tag" --json isDraft --jq 'select(.isDraft == false) | .isDraft' 2>/dev/null | grep -qx false; then
+            echo "$tag already published; bump the workspace version for a new release."
+            exit 0
+          fi
+          # Never attach binaries to an existing tag from another revision.
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+            echo "::error::Inspect existing tag or draft $tag before retrying."
+            exit 1
+          fi
           shopt -s nullglob
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --title "RustyFiles Flashlight $GITHUB_REF_NAME" packages/*/*-Setup.exe packages/*/*-Portable.zip \
+          gh release create "$tag" --target "$GITHUB_SHA" --latest --generate-notes \
+            --notes "Unsigned OracleP5R build. Updates the original rustyfiles installation in place. Choose the Setup.exe for your Windows architecture." \
+            --title "rustyfiles $tag" packages/*/*-Setup.exe packages/*/*-Portable.zip \
             packages/*/*.nupkg packages/*/releases.*.json packages/windows-x64/RELEASES*

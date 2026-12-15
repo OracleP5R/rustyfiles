@@ -44,12 +44,13 @@ Each successful build replaces `target/installer/<arch>/` with Setup.exe and
 Portable.zip (product/channel prefixed), full update package and feed. Logs:
 `target/installer/build-<arch>.log`. No application installation or signing.
 
-Actions builds both architectures on the working branch push or manual dispatch
-(once workflow exists on default branch). Download windows-x64 / windows-arm64.
-Tests gate publication; rustfmt reports only. Fork feed: OracleP5R/rustyfiles
-(see installer.rs, settings_view.rs and release workflow guard). For publication
-only, after approval and review, use a fresh matching workspace version, e.g.
-`git tag v1.3.1` then `git push origin refs/tags/v1.3.1`. No delta generation.
+Pushes to `main` and manual runs of **Build and publish Windows release** on
+`main` build both architectures. After tests and both packages pass, Actions
+creates `v<workspace version>` on the tested commit and publishes the latest
+GitHub Release with installers, portables and full update feeds. No manual tag
+is needed. Bump the workspace version and lockfile for each new release.
+Already published versions and superseded builds are skipped, never overwritten.
+PR checks do not publish. Upstream sync publishes its own tested merge.
 
 ## Desktop acceptance checks (Windows, pending)
 
@@ -114,5 +115,5 @@ pushing; merge upstream manually and resolve them without replacing the fork
 workflows or package identity. Failed builds leave the PR open. Close obsolete
 sync PRs if newer upstream changes supersede them. If publication fails *after*
 merge, check Releases for a draft or existing tag before retrying: the next
-scheduled run skips integrated commits. If neither exists, pushing the matching
-version tag on the tested merge triggers the existing release workflow.
+scheduled run skips integrated commits. If neither exists, manually run
+**Build and publish Windows release** on `main` to rebuild and publish.
