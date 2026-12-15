@@ -60,3 +60,20 @@ and rename editors remain legible. Hidden mode is visual, not a click lock.
   onto a compatible program shortcut and check it receives the same file.
   Compare shortcut targets and hashes before and after toggling the badge.
 - Drag from another window and check nearby icons reveal during movement.
+
+## Windhawk: Windows Animations - Fork 1.3.7 (ReDrag)
+
+Enable the mod in Windhawk for the target applications. Enable **Animate app
+launches** (off by default), **Animate minimizing**, **Animate restoring** and
+**Animate closing**. For applications that hide instead of exiting, optionally
+enable **Animate windows hidden to the tray**. Restart the target apps.
+
+Test a desktop app from a cold launch, minimize and restore by clicking its
+dock icon, restore via Alt+Tab, then close from the dock. Compare with caption
+buttons. The target handles standard window commands; no effects are bundled.
+Protected apps, custom message handlers and asynchronous launches may not
+animate. A successful post does not guarantee the application handles it.
+If a window stays invisible in Explorer-less shell mode or ignores commands,
+set the user environment variable `RUSTYFILES_LEGACY_WINDOW_ACTIONS` to `1`
+and sign out and in to restore the previous minimize/restore path. Remove it
+and sign in again to re-enable caption commands.

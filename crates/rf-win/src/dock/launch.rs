@@ -185,6 +185,23 @@ fn disable_transitions(h: HWND, disabled: bool) -> bool {
         .is_ok()
 }
 
+/// Let the target's own window procedure handle the caption command. Windhawk
+/// Windows Animations hooks DefWindowProcW in that process, not a caller's
+/// cross-process ShowWindowAsync. Never synchronously wait for message dispatch.
+fn post_caption(h: HWND, command: u32) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_SYSCOMMAND};
+    // A null HWND posts to the calling thread, not to an application.
+    if std::env::var_os("RUSTYFILES_LEGACY_WINDOW_ACTIONS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return false;
+    }
+    !h.is_invalid() && unsafe { PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0)).is_ok() }
+}
+
+pub(crate) fn post_restore(h: HWND) -> bool {
+    post_caption(h, windows::Win32::UI::WindowsAndMessaging::SC_RESTORE)
+}
+
 /// Brings a task window to the front and gives it the keyboard; a minimised one is restored first. The restore is asked
 /// without waiting (a window that hangs must not hang the dock).
 pub fn activate(hwnd: isize) {
@@ -194,9 +211,14 @@ pub fn activate(hwnd: isize) {
             return;
         }
         let minimized = IsIconic(h).as_bool();
-        // Issue 2086: no animation for the restore, and only with no Explorer (beside it the animation works)
-        let disabled = minimized && crate::shellhost::mode::detect() == crate::shellhost::ShellMode::Shell && disable_transitions(h, true);
-        (minimized, minimized && ShowWindowAsync(h, SW_RESTORE).as_bool(), disabled)
+        // Do not suppress DWM transitions while the owner handles SC_RESTORE.
+        // Keep the Explorer-less workaround for the direct fallback path.
+        if minimized && post_restore(h) {
+            (true, true, false)
+        } else {
+            let disabled = minimized && crate::shellhost::mode::detect() == crate::shellhost::ShellMode::Shell && disable_transitions(h, true);
+            (minimized, minimized && ShowWindowAsync(h, SW_RESTORE).as_bool(), disabled)
+        }
     };
     if taken {
         // Issue 2086: the restore is carried out by the window's own thread, later. Asked for the foreground while it is still
@@ -231,8 +253,9 @@ fn wait_restored(h: HWND, limit: std::time::Duration) {
 
 /// Minimises a task window, without waiting for it.
 pub fn minimize(hwnd: isize) {
-    unsafe {
-        let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_MINIMIZE);
+    let h = HWND(hwnd as *mut _);
+    if !h.is_invalid() && !post_caption(h, windows::Win32::UI::WindowsAndMessaging::SC_MINIMIZE) {
+        unsafe { let _ = ShowWindowAsync(h, SW_MINIMIZE); }
     }
 }
 
@@ -331,6 +354,12 @@ mod name_tests {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn caption_commands_never_post_to_the_calling_thread() {
+        assert!(!post_restore(HWND::default()));
+        minimize(0);
+    }
 
     #[test]
     fn nothing_to_start_is_not_an_error() {
