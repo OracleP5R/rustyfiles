@@ -40,7 +40,7 @@ Actions builds both architectures on the working branch push or manual dispatch
 Tests gate publication; rustfmt reports only. Fork feed: OracleP5R/rustyfiles
 (see installer.rs, settings_view.rs and release workflow guard). For publication
 only, after approval and review, use a fresh matching workspace version, e.g.
-`git tag v1.2.2` then `git push origin refs/tags/v1.2.2`. No delta generation.
+`git tag v1.3.1` then `git push origin refs/tags/v1.3.1`. No delta generation.
 
 ## Desktop acceptance checks (Windows, pending)
 
