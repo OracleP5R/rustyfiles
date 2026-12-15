@@ -2851,6 +2851,15 @@ impl Workspace {
                 }
                 return;
             }
+            // GPUI's programmatic removal hides the HWND before destruction.
+            // Prefer the native close path while the scene is still visible;
+            // on_window_should_close owns session saving and preview cleanup.
+            if self.glass_shown && !self.is_picker() && rf_win::dock::winops::close_window(rf_win::dock::winops::WinRef {
+                hwnd: self.glass_hwnd,
+                pid: std::process::id(),
+            }) {
+                return;
+            }
             self.save_session(window, cx);
             Self::release_preview_host(window);
             window.remove_window();

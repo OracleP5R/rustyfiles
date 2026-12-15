@@ -541,7 +541,14 @@ fn open_main_window_handle(
             placed.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
         }
     };
+    // GPUI normally shows the HWND in its constructor, before Workspace even
+    // exists. Let it build the initial scene before Windhawk sees the first
+    // placement. Do not wait for GlassState::Running: invisible surfaces can
+    // be excluded from capture until their first show.
+    let stage_glass = cx.global::<settings::Settings>().backdrop_in_use() == settings::BackdropPref::Glass
+        && std::env::var_os("RUSTYFILES_LEGACY_WINDOW_ACTIONS").as_deref() != Some(std::ffi::OsStr::new("1"));
     let options = WindowOptions {
+        show: !stage_glass,
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(720.), px(420.))),
@@ -549,7 +556,17 @@ fn open_main_window_handle(
         ..TitleBar::window_options()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {
-        Ok((handle, ws)) => Some((handle, ws)),
+        Ok((handle, ws)) => {
+            if stage_glass {
+                // activate_window applies the deferred placement (including
+                // maximized bounds) on the Windows backend's executor.
+                if let Err(e) = handle.update(cx, |_, window, _| window.activate_window()) {
+                    log::error!("activate glass window: {e:#}");
+                    return None;
+                }
+            }
+            Some((handle, ws))
+        }
         Err(e) => {
             log::error!("open window: {e:#}");
             rf_win::handover::trace("open window: failed");
