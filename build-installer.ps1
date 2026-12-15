@@ -1,14 +1,20 @@
-#requires -Version 7.3
+#requires -Version 5.1
 [CmdletBinding(SupportsShouldProcess)]
 param([ValidateSet('x64','arm64')][string]$Arch='x64', [switch]$OneClick, [switch]$Yes, [switch]$NoBootstrap)
 $ErrorActionPreference='Stop'
-if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64' -or
+if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
     [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
-    throw 'Use x64 PowerShell 7.3+ on x64 Windows. For ARM64 output pass -Arch arm64.'
+    throw 'Use x64 Windows PowerShell 5.1 or PowerShell 7 on x64 Windows. For ARM64 output pass -Arch arm64.'
 }
 function Run($exe, [string[]]$argv) {
     Write-Host "> $exe $argv"
     & $exe @argv | Out-Host
+    # WinGet found an existing package with no upgrade. The post-install
+    # capability check below must still pass before we attempt the build.
+    if ($exe -eq 'winget' -and $LASTEXITCODE -eq -1978335189) {
+        Write-Host 'Already installed; rechecking components.'
+        return
+    }
     if ($LASTEXITCODE -in 1641,3010) { throw 'Restart Windows and rerun this script.' }
     if ($LASTEXITCODE) { throw "$exe failed ($LASTEXITCODE). Check output above; if restart requested, reboot before retrying." }
 }
@@ -109,13 +115,18 @@ try {
         New-Item -Type Directory $dir | Out-Null
     }
     Copy-Item "$bin/rustyfiles.exe","$bin/directlook.exe","$bin/rustyfiles-shellguard.exe","$bin/rustyfiles-elevated.exe","$bin/rustyfiles_dialog.dll","LICENSE" $stage
-    $hook='pwsh -NoProfile -File "{0}/scripts/vpk-sign.ps1" "{1}" {{{{file}}}}' -f $PWD,$launcher
+    $hook='powershell.exe -NoProfile -File "{0}/scripts/vpk-sign.ps1" "{1}" {{{{file}}}}' -f $PWD,$launcher
+    # Legacy native argument passing removes unescaped quotes inside arguments.
+    if (!$PSNativeCommandArgumentPassing -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
+        $hook=$hook.Replace('"','\"')
+    }
     $options=@('pack','-u','OracleP5R.RustyFilesFlashlight','-v',$version,'-o',$out,'-p',$stage,'-e','rustyfiles.exe','--packTitle','RustyFiles Flashlight','--packAuthors','OracleP5R','-i','crates/rf-app/assets/rustyfiles.ico','-s','crates/rf-app/assets/splash.gif','--splashProgressColor','#ff6a1a','--signParallel','1','--signTemplate',$hook)
     if ($Arch -eq 'arm64') { $options+=@('-r',$channel,'-c',$channel) }
     Run $vpk $options
     foreach ($pattern in '*-Setup.exe','*-full.nupkg',"releases.$channel.json",'*-Portable.zip') {
         if (!(Test-Path "$out/$pattern")) { throw "Missing $pattern" }
     }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=[IO.Compression.ZipFile]::OpenRead((Get-Item "$out/*-Portable.zip").FullName)
     try {
         $stream=$zip.GetEntry('rustyfiles.exe').Open()
