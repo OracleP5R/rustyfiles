@@ -120,7 +120,7 @@ try {
     if (!$PSNativeCommandArgumentPassing -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
         $hook=$hook.Replace('"','\"')
     }
-    $options=@('pack','-u','OracleP5R.RustyFilesFlashlight','-v',$version,'-o',$out,'-p',$stage,'-e','rustyfiles.exe','--packTitle','RustyFiles Flashlight','--packAuthors','OracleP5R','-i','crates/rf-app/assets/rustyfiles.ico','-s','crates/rf-app/assets/splash.gif','--splashProgressColor','#ff6a1a','--signParallel','1','--signTemplate',$hook)
+    $options=@('pack','-u','OracleP5R.RustyFilesFlashlight','-v',$version,'-o',$out,'-p',$stage,'-e','rustyfiles.exe','--packTitle','rustyfiles','--packAuthors','OracleP5R','-i','crates/rf-app/assets/rustyfiles.ico','-s','crates/rf-app/assets/splash.gif','--splashProgressColor','#ff6a1a','--signParallel','1','--signTemplate',$hook)
     if ($Arch -eq 'arm64') { $options+=@('-r',$channel,'-c',$channel) }
     Run $vpk $options
     foreach ($pattern in '*-Setup.exe','*-full.nupkg',"releases.$channel.json",'*-Portable.zip') {

@@ -12,9 +12,9 @@ BEGIN
   BEGIN
     BLOCK "041F04B0"
     BEGIN
-      VALUE "FileDescription", "RustyFiles Flashlight"
+      VALUE "FileDescription", "rustyfiles"
       VALUE "CompanyName", "OracleP5R"
-      VALUE "ProductName", "RustyFiles Flashlight"
+      VALUE "ProductName", "rustyfiles"
       VALUE "FileVersion", "0.1.0"
       VALUE "ProductVersion", "0.1.0"
       VALUE "OriginalFilename", "rustyfiles.exe"
