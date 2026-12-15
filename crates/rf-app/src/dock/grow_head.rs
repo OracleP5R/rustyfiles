@@ -106,11 +106,12 @@ pub fn weather_alpha(u: f32) -> f32 {
 
 /// The layout of the glass `grown` that has grown out of `island` for a panel whose own rectangle is `panel` (all device px, screen
 /// coordinates). `unit` is device px per side-island dock unit (`host::side_unit`), `scale` the monitor's.
+#[cfg(test)]
 pub fn layout(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32) -> Layout {
     layout_with_field(island, panel, grown, unit, scale, pins_room, plan::SEARCH_W)
 }
 
-/// [`layout`] for an island whose own search is `field_units` dock units wide: the search as a round button is only as wide as the
+/// Layout for an island whose own search is `field_units` dock units wide: the search as a round button is only as wide as the
 /// logo, and the panel's field starts at that size and widens over the weather alone (Discord 2026-12-13: with the search as a button
 /// and pinned apps on the left, the field took the full field's width and ran over the pinned apps).
 pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32, field_units: f32) -> Layout {

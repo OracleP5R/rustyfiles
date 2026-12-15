@@ -72,6 +72,7 @@ fn experimental(page: Page) -> bool {
 }
 
 /// The heading of a page: its name, and "(deneysel)" after it for an experimental page.
+#[cfg(test)]
 fn page_title(page: Page, name: &str) -> String {
     if experimental(page) { format!("{name} ({})", t!("deneysel")) } else { name.to_string() }
 }
@@ -545,6 +546,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
 pub const OPEN_PAGE_PREFIX: &str = "rustyfiles-settings-page:";
 
 /// The page `--settings=<name>` asks for (an unknown name: DirectLook's, what the argument was first made for).
+#[cfg(test)]
 pub fn page_from_arg(name: &str) -> Page {
     match name {
         "speed" => Page::Speed,
