@@ -54,6 +54,7 @@ mod input;
 mod menus;
 pub mod open;
 mod operations;
+mod flashlight;
 mod view;
 
 pub use args::PreviewArgs;

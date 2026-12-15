@@ -1,0 +1,119 @@
+#requires -Version 7.3
+[CmdletBinding(SupportsShouldProcess)]
+param([ValidateSet('x64','arm64')][string]$Arch='x64', [switch]$OneClick, [switch]$Yes, [switch]$NoBootstrap)
+$ErrorActionPreference='Stop'
+if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64' -or
+    [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+    throw 'Use x64 PowerShell 7.3+ on x64 Windows. For ARM64 output pass -Arch arm64.'
+}
+function Run($exe, [string[]]$argv) {
+    Write-Host "> $exe $argv"
+    & $exe @argv | Out-Host
+    if ($LASTEXITCODE -in 1641,3010) { throw 'Restart Windows and rerun this script.' }
+    if ($LASTEXITCODE) { throw "$exe failed ($LASTEXITCODE). Check output above; if restart requested, reboot before retrying." }
+}
+function Approve($action) {
+    Write-Host $action
+    if ($NoBootstrap -or (!$Yes -and (Read-Host 'Proceed? [y/N]') -ne 'y')) { throw "Install manually and rerun: $action" }
+}
+$target='x86_64-pc-windows-msvc'
+$channel='win'
+$components=@('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')
+if ($Arch -eq 'arm64') {
+    $target='aarch64-pc-windows-msvc'
+    $channel='win-arm64'
+    $components+='Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+}
+$missing=@()
+if (!(Get-Command rustup -ErrorAction Ignore)) { $missing+='Rustlang.Rustup' }
+if (!(Get-Command dotnet -ErrorAction Ignore) -or !(dotnet --list-sdks | Select-String '^8\.')) { $missing+='Microsoft.DotNet.SDK.8' }
+if ($Arch -eq 'arm64' -and !(Get-Command clang -ErrorAction Ignore)) { $missing+='LLVM.LLVM' }
+$vs="${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$tools=(Test-Path $vs) -and (& $vs -latest -products '*' -requires @components -property installationPath)
+$sdk=Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe"
+if (!$tools -or !$sdk) { $missing=@('Microsoft.VisualStudio.2022.BuildTools') + $missing }
+Write-Host "Target: $target; missing: $missing; stable Rust, vpk 1.2.161; output target/installer/$Arch"
+if (!$PSCmdlet.ShouldProcess($PSScriptRoot,'Check tools, build locked release and pack unsigned binaries')) { return }
+Push-Location $PSScriptRoot
+$logging=$false
+try {
+    New-Item -Type Directory -Force target/installer | Out-Null
+    Start-Transcript -Path "target/installer/build-$Arch.log" -Append | Out-Null
+    $logging=$true
+    if ($OneClick -and !$NoBootstrap -and !$Yes) {
+        Approve "Install missing tools via WinGet (hash checked): $($missing -join ', '); configure stable Rust MSVC and local NuGet vpk 1.2.161 as needed. VS includes Desktop C++ and SDK. Allow vendor UAC prompts. Build only; no app installation."
+        $Yes=$true
+    }
+    if ($missing) {
+        Approve "Install via WinGet (SHA256 checked): $missing. VS includes Desktop C++, SDK and $components. Approve vendor UAC prompts if shown."
+        if (!(Get-Command winget -ErrorAction Ignore)) { throw 'Install Microsoft App Installer from Microsoft Store, then retry.' }
+        foreach ($id in $missing) {
+            $options=@('install','--source','winget','--exact','--id',$id,'--silent')
+            if ($id -like '*BuildTools') {
+                $options+=@('--override',"--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add $($components -join ' --add ')")
+                Write-Host 'For existing VS installations use Visual Studio Installer > Modify to add these components.'
+            }
+            Run winget $options
+        }
+        # Re-read persisted PATH without changing the user's environment. Recheck
+        # once, never recursively reinstall if setup failed to add a component.
+        $env:Path = @($env:Path, [Environment]::GetEnvironmentVariable('Path','Machine'),
+            [Environment]::GetEnvironmentVariable('Path','User'), "$HOME\.cargo\bin",
+            "$env:ProgramFiles\dotnet", "$env:ProgramFiles\LLVM\bin") -join ';'
+        $ready = (& $vs -latest -products '*' -requires @components -property installationPath)
+        if (!$ready -or !(Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe") -or
+            !(Get-Command rustup -ErrorAction Ignore) -or !(Get-Command dotnet -ErrorAction Ignore) -or
+            !(dotnet --list-sdks | Select-String '^8\.') -or ($Arch -eq 'arm64' -and !(Get-Command clang -ErrorAction Ignore))) {
+            throw 'Setup incomplete. Restart if requested and retry. Check VS Installer > Modify > Desktop development with C++ and Windows SDK.'
+        }
+    }
+    $tc='stable-x86_64-pc-windows-msvc'
+    if (!(rustup toolchain list | Select-String "^$tc")) {
+        Approve "Install $tc via rustup"
+        Run rustup @('toolchain','install',$tc,'--profile','minimal')
+    }
+    if ($target -notin (rustup target list --installed --toolchain $tc)) {
+        Approve "Add Rust target $target via rustup"
+        Run rustup @('target','add',$target,'--toolchain',$tc)
+    }
+    $root=Join-Path $PWD 'target/installer'
+    $tool="$root/vpk-1.2.161"
+    $vpk="$tool/vpk.exe"
+    if (!(Test-Path $vpk)) {
+        Approve 'Install vpk 1.2.161 locally from NuGet.org'
+        $config="$root/NuGet.Config"
+        Set-Content $config '<configuration><packageSources><clear/><add key="nuget" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>'
+        Run dotnet @('tool','install','vpk','--version','1.2.161','--tool-path',$tool,'--configfile',$config)
+    }
+    $meta=cargo "+$tc" metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw 'cargo metadata failed' }
+    $version=($meta.packages | Where-Object name -eq "rf-app").version
+    if (!$version -or ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version")) { throw 'Expected tag matching v<workspace version>' }
+    Run cargo @("+$tc",'build','--release','--locked','--target',$target,'-p','rf-app','-p','rf-dialog','-p','rf-shellguard','-p','rf-elevate','-p','rf-launcher')
+    $bin="$($meta.target_directory)/$target/release"
+    $launcher="$bin/rustyfiles-launcher.exe"
+    $stage="$root/stage-$Arch"
+    $out="$root/$Arch"
+    foreach ($dir in $stage,$out) {
+        if (Test-Path $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        New-Item -Type Directory $dir | Out-Null
+    }
+    Copy-Item "$bin/rustyfiles.exe","$bin/directlook.exe","$bin/rustyfiles-shellguard.exe","$bin/rustyfiles-elevated.exe","$bin/rustyfiles_dialog.dll","LICENSE" $stage
+    $hook='pwsh -NoProfile -File "{0}/scripts/vpk-sign.ps1" "{1}" {{{{file}}}}' -f $PWD,$launcher
+    $options=@('pack','-u','OracleP5R.RustyFilesFlashlight','-v',$version,'-o',$out,'-p',$stage,'-e','rustyfiles.exe','--packTitle','RustyFiles Flashlight','--packAuthors','OracleP5R','-i','crates/rf-app/assets/rustyfiles.ico','-s','crates/rf-app/assets/splash.gif','--splashProgressColor','#ff6a1a','--signParallel','1','--signTemplate',$hook)
+    if ($Arch -eq 'arm64') { $options+=@('-r',$channel,'-c',$channel) }
+    Run $vpk $options
+    foreach ($pattern in '*-Setup.exe','*-full.nupkg',"releases.$channel.json",'*-Portable.zip') {
+        if (!(Test-Path "$out/$pattern")) { throw "Missing $pattern" }
+    }
+    $zip=[IO.Compression.ZipFile]::OpenRead((Get-Item "$out/*-Portable.zip").FullName)
+    try {
+        $stream=$zip.GetEntry('rustyfiles.exe').Open()
+        try { $hash=(Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+        if ($hash -ne (Get-FileHash $launcher).Hash) { throw 'Wrong portable launcher' }
+    } finally { $zip.Dispose() }
+    Get-ChildItem $out
+} finally {
+    if ($logging) { Stop-Transcript | Out-Null }
+    Pop-Location
+}

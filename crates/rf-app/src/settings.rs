@@ -1851,6 +1851,15 @@ pub struct Settings {
     /// Leaves rustyfiles' desktop cover transparent so live wallpaper / widget apps (Wallpaper Engine, Lively, Rainmeter) show
     /// behind the icons, and starts the shell-mode `Progman` / `WorkerW` host when Explorer is not running (issues #1310, #961, #332).
     pub desktop_live_wallpaper: bool,
+    pub desktop_fade_ms: u16,
+    pub desktop_idle_ms: u16,
+    pub desktop_light_radius: u16,
+    pub desktop_active_alpha: u16,
+    pub desktop_idle_alpha: u16,
+    pub desktop_hide_arrows: bool,
+    pub desktop_double_click: bool,
+    pub desktop_hide_labels: bool,
+    pub desktop_flashlight: bool,
     /// `desktop_live_wallpaper` was turned on by itself once, because Wallpaper Engine or Lively was seen running (`shell::cover`), or
     /// that was looked at and the user had it on already. Never again after that: turned off later, it is the user's choice.
     pub live_wallpaper_offered: bool,
@@ -2323,6 +2332,15 @@ impl Default for Settings {
             desktop_show_icons: Default::default(),
             desktop_corner_radius: 0,
             desktop_live_wallpaper: false,
+            desktop_fade_ms: 800,
+            desktop_idle_ms: 500,
+            desktop_light_radius: 200,
+            desktop_active_alpha: 255,
+            desktop_idle_alpha: 0,
+            desktop_hide_arrows: false,
+            desktop_double_click: false,
+            desktop_hide_labels: false,
+            desktop_flashlight: false,
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,
             desktop_copy_windows: false,

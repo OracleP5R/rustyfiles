@@ -117,6 +117,7 @@ enum Look {
 
 /// What `render` works out once for all tiles.
 struct Frame {
+    strength: f32,
     p: Palette,
     tl: TileLayout,
     show_ext: bool,
@@ -212,6 +213,9 @@ pub struct DesktopView {
     ops_failure: u64,
     /// Whether a file operation was running at the last Status Center change (the bin's icon is read again when this turns off).
     pub(super) ops_busy: bool,
+    light_task: Option<Task<()>>,
+    spotlight: Option<((i32, i32), Instant)>,
+    pub(super) light_hidden: bool,
     save_task: Option<Task<()>>,
     pub(super) load_note: Option<String>,
     pub(super) tx: mpsc::UnboundedSender<Msg>,
@@ -381,6 +385,9 @@ impl DesktopView {
             ops_line: None,
             ops_busy: false,
             ops_failure: 0,
+            light_task: None,
+            spotlight: None,
+            light_hidden: false,
             save_task: None,
             load_note: None,
             tx,
@@ -927,6 +934,19 @@ impl DesktopView {
         }
     }
 
+    pub(super) fn reveal(&mut self, pt: (i32, i32), cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>();
+        if !s.desktop_flashlight || self.light_hidden { return; }
+        let delay = super::flashlight::Light::new(s, self.scale_percent()).delay;
+        self.spotlight = Some((pt, Instant::now()));
+        // Dropping the previous task cancels its one-shot wakeup.
+        self.light_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(delay)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+        cx.notify();
+    }
+
     /// One tile. `shift`: canvas pixels to move it by (a dragged ghost).
     #[allow(clippy::too_many_arguments)]
     fn tile(&mut self, ix: usize, it: &DesktopItem, cell: Rect, shift: (i32, i32), look: Look, drop_target: bool, frame: &Frame, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -984,7 +1004,24 @@ impl DesktopView {
 
         // A shortcut looks like what it points at, so a copy of a file and a shortcut to it cannot be told apart: its picture gets
         // the small arrow badge Windows draws (our own drawing, over the icon's lower left corner).
-        let badge: Option<AnyElement> = (!it.is_virtual() && !it.is_dir && names::extension_never_shown(&it.name)).then(|| {
+        let s = cx.global::<crate::settings::Settings>();
+        let alpha = if !s.desktop_flashlight || ghost || renaming.is_some() || drop_target {
+            1.
+        } else if self.light_hidden {
+            0.
+        } else if selected {
+            1.
+        } else {
+            let light = super::flashlight::Light::new(s, self.scale_percent());
+            let distance = self.spotlight.map_or(f32::INFINITY, |((mx, my), _)| {
+                let dx = (r.left + icon_x as i32 - mx) as f32 + tl.icon as f32 / 2.;
+                let dy = (r.top + icon_y as i32 - my) as f32 + tl.icon as f32 / 2.;
+                dx.hypot(dy)
+            });
+            light.alpha(distance, frame.strength)
+        };
+        let hide_label = s.desktop_flashlight && s.desktop_hide_labels && !selected && renaming.is_none();
+        let badge: Option<AnyElement> = names::arrow(&it.name, it.is_virtual(), it.is_dir, s.desktop_hide_arrows).then(|| {
             let side = (icon_l * 0.34).max(10.0);
             div()
                 .absolute()
@@ -1014,7 +1051,7 @@ impl DesktopView {
             .rounded(radius)
             .border_1()
             .border_color(transparent_black())
-            .when(it.dimmed || look != Look::Normal, |d| d.opacity(match look { Look::Ghost => 0.6, Look::Faded => 0.35, Look::Normal => 0.6 }))
+            .opacity(alpha * match look { Look::Ghost => 0.6, Look::Faded => 0.35, Look::Normal if it.dimmed => 0.6, Look::Normal => 1.0 })
             // (no accent bar at the left edge here: that is the file list's mark; on the desktop a selected icon has the quiet fill
             // and outline only, as on Explorer's desktop)
             .when(selected, |d| d.bg(sel_bg).border_color(p.selection_border))
@@ -1022,7 +1059,7 @@ impl DesktopView {
             .when(!selected && !ghost && !drop_target, |d| d.hover(|s| s.bg(white(0.10))))
             .child(div().absolute().left(px(self.map.len(icon_x as f32))).top(px(self.map.len(icon_y as f32))).size(px(icon_l)).flex().items_center().justify_center().child(visual))
             .children(badge)
-            .child(label);
+            .when(!hide_label, |d| d.child(label));
         if !ghost {
             let accepts = self.accepts_of_item(it);
             let takes = self.takes_files(it, accepts);
@@ -1173,8 +1210,25 @@ impl Render for DesktopView {
         // cover mode: the window is the monitor less one pixel row, and the canvas is the whole monitor: shown 1:1, never scaled by that row
         self.map = if self.cover.is_some() { Mapping::full(canvas_px, window.scale_factor()) } else { Mapping::new(canvas_px, (vw, vh), window.scale_factor()) };
         let (sw, sh) = self.map.shown_size();
+        let mut strength = 0.;
         let (show_ext, thumbs, radius) = {
             let settings = cx.global::<crate::settings::Settings>();
+            if !settings.desktop_flashlight || !settings.desktop_double_click {
+                self.light_hidden = false;
+            }
+            if !settings.desktop_flashlight || self.light_hidden {
+                self.spotlight = None;
+                self.light_task = None;
+            } else if let Some((_, at)) = self.spotlight {
+                let light = super::flashlight::Light::new(settings, self.scale_percent());
+                let elapsed = at.elapsed().as_millis() as u64;
+                strength = light.strength(elapsed);
+                if elapsed >= light.delay && strength > 0. {
+                    window.request_animation_frame();
+                } else if strength == 0. {
+                    self.spotlight = None;
+                }
+            }
             (settings.show_extensions, settings.show_thumbnails, f32::from(settings.desktop_corner_radius))
         };
         let live_wallpaper = self.cover.is_some() && self.live_active;
@@ -1187,7 +1241,7 @@ impl Render for DesktopView {
         }
 
         let frame = match (self.tl, self.backend.as_ref()) {
-            (Some(tl), Some(b)) => Some(Frame { p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
+            (Some(tl), Some(b)) => Some(Frame { strength, p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
             _ => None,
         };
 
