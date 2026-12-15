@@ -7,51 +7,13 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      # Existing sources are not rustfmt-clean. Report drift without rewriting upstream.
-      - run: cargo fmt --all -- --check
-        continue-on-error: true
-      - run: cargo test --workspace --locked 2>&1 | Tee-Object -FilePath test.log
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: test-diagnostics
-          path: test.log
-  package:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-pc-windows-msvc
-      - run: ./build-installer.ps1 -Yes -Arch ${{ matrix.arch }}
-        shell: pwsh
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: build-diagnostics-${{ matrix.arch }}
-          path: target/installer/*.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-${{ matrix.arch }}
-          path: target/installer/${{ matrix.arch }}/
-          if-no-files-found: error
+  verify:
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      revision: ${{ github.sha }}
   release:
     if: github.repository == 'OracleP5R/rustyfiles' && github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [test, package]
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
