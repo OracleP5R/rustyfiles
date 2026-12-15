@@ -6,7 +6,7 @@
 //! and the chord's keys or the click went to it), so the first `SetForegroundWindow` is allowed. The sequence:
 //!
 //! 1. the window is gone: stop (nothing to do, the switcher closes);
-//! 2. the window is minimized: restore it first, WITHOUT waiting for its thread (`ShowWindowAsync`: a window that hangs must not
+//! 2. the window is minimized: restore it first, WITHOUT waiting for its thread (`SC_RESTORE`, then `ShowWindowAsync` if refused: a window that hangs must not
 //!    hang the switcher), then wait up to 250 ms for it to stop being minimized (a minimized window cannot be brought forward).
 //!    When Windows REFUSES the restore, the window belongs to a program with more rights than ours (one that runs as administrator:
 //!    `ShowWindowAsync` answers false, error 5). Then the way Alt+Tab itself switches is used (`SwitchToThisWindow`), which the
@@ -125,7 +125,7 @@ impl ActivateOps for Win32Ops {
 
     fn restore(&mut self, hwnd: isize) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
-        unsafe { ShowWindowAsync(h(hwnd), SW_RESTORE).as_bool() }
+        crate::dock::launch::post_restore(h(hwnd)) || unsafe { ShowWindowAsync(h(hwnd), SW_RESTORE).as_bool() }
     }
 
     fn switch_to(&mut self, hwnd: isize) {
