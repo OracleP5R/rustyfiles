@@ -686,6 +686,8 @@ pub struct Workspace {
     applied_backdrop: Option<crate::settings::BackdropPref>,
     /// The backdrop setting last seen: a change of it lets Glass try again after a failure.
     backdrop_pref_seen: Option<crate::settings::BackdropPref>,
+    /// A close fade owns the remaining lifetime of this window.
+    closing: bool,
     /// This window's Glass: the HWND the engine was given (0: none), the tint it was given, and whether it failed (the window is on Mica).
     glass_hwnd: isize,
     glass_dark: Option<bool>,
@@ -2036,7 +2038,7 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             if let Some(ws) = ws.upgrade() {
-                ws.update(cx, |w, cx| w.save_session(window, cx));
+                return ws.update(cx, |w, cx| w.prepare_close(window, cx));
             }
             Self::release_preview_host(window);
             true
@@ -2072,6 +2074,7 @@ impl Workspace {
             frame_dark: None,
             applied_backdrop: None,
             backdrop_pref_seen: None,
+            closing: false,
             glass_hwnd: 0,
             glass_dark: None,
             glass_failed: false,
@@ -2825,6 +2828,38 @@ impl Workspace {
         }
     }
 
+    /// Return true to close immediately. Otherwise consume WM_CLOSE and finish
+    /// through GPUI after the last frame, without recursively posting WM_CLOSE.
+    fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        self.save_session(window, cx);
+        Self::release_preview_host(window);
+        if self.is_picker() || !crate::settings::animations() || !rf_win::window::closing_alpha(crate::look::window::hwnd_of(window), 255) {
+            return true;
+        }
+        self.closing = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let start = std::time::Instant::now();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(12)).await;
+                let alpha = close_alpha(start.elapsed().as_millis());
+                let more = this.update_in(cx, |_, window, _| {
+                    if alpha == 0 || !rf_win::window::closing_alpha(crate::look::window::hwnd_of(window), alpha) {
+                        window.remove_window();
+                        return false;
+                    }
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        }).detach();
+        false
+    }
+
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         // The index comes from the tab strip as it was last drawn: a second quick click on a close button (or a middle click) can arrive
         // before the strip is drawn again, naming a tab that is already gone ("removal index (is 2) should be < len (is 2)", a panic in
@@ -2851,18 +2886,9 @@ impl Workspace {
                 }
                 return;
             }
-            // GPUI's programmatic removal hides the HWND before destruction.
-            // Prefer the native close path while the scene is still visible;
-            // on_window_should_close owns session saving and preview cleanup.
-            if self.glass_shown && !self.is_picker() && rf_win::dock::winops::close_window(rf_win::dock::winops::WinRef {
-                hwnd: self.glass_hwnd,
-                pid: std::process::id(),
-            }) {
-                return;
+            if self.prepare_close(window, cx) {
+                window.remove_window();
             }
-            self.save_session(window, cx);
-            Self::release_preview_host(window);
-            window.remove_window();
             return;
         }
         let tab = self.tabs.remove(ix);
@@ -9566,6 +9592,20 @@ impl Workspace {
         // "Transparent" turns on a window accent policy that the Mica calls do not turn off: clear it first so the next material is clean
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);
     }
+}
+
+fn close_alpha(elapsed_ms: u128) -> u8 {
+    let t = elapsed_ms.min(180) as f32 / 180.0;
+    (255.0 * (1.0 - t * t * (3.0 - 2.0 * t))).round() as u8
+}
+
+#[test]
+fn close_fade_is_bounded_and_monotone() {
+    assert_eq!(close_alpha(0), 255);
+    assert_eq!(close_alpha(90), 128);
+    assert_eq!(close_alpha(180), 0);
+    assert_eq!(close_alpha(u128::MAX), 0);
+    assert!((1..=180).all(|ms| close_alpha(ms) <= close_alpha(ms - 1)));
 }
 
 impl Drop for Workspace {

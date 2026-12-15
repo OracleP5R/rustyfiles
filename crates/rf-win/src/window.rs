@@ -92,6 +92,27 @@ pub fn root_window_at(own: isize, x: i32, y: i32) -> Option<(isize, (i32, i32))>
     Some((root.map_or(0, |r| r.0 as isize), (pt.x, pt.y)))
 }
 
+/// Only for a workspace already committed to closing. Fade the composed HWND,
+/// not an image of it (glass windows can be excluded from screen capture).
+pub fn closing_alpha(hwnd: isize, alpha: u8) -> bool {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindowVisible, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+    };
+    let h = HWND(hwnd as *mut _);
+    // The caller supplies the current window handle on its owning UI thread.
+    unsafe {
+        if h.is_invalid() || !IsWindowVisible(h).as_bool() || is_minimized(hwnd) {
+            return false;
+        }
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if style & WS_EX_LAYERED.0 as isize == 0 {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        }
+        SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA).is_ok()
+    }
+}
+
 pub fn is_minimized(hwnd: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(hwnd as *mut _)).as_bool() }
 }
