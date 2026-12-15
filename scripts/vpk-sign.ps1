@@ -1,4 +1,4 @@
-# Called by `vpk pack --signTemplate` once for every file Velopack would sign (--signParallel 1), with the launcher's path first.
+# Called by `vpk pack --signTemplate` once for every file Velopack would sign, with the launcher's path first.
 # Velopack's execution stub (`<app>_ExecutionStub.exe`) is replaced with our own launcher (crates/rf-launcher): antivirus engines
 # flag Velopack's stub (issues 1200 and 1507). What this script leaves in the file is what Velopack puts into the update package,
 # the Setup.exe and the portable zip's root rustyfiles.exe (measured with vpk 1.2.161 on 2026-12-08). Every other file is left as it

@@ -16,7 +16,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -635,7 +635,7 @@ mod tests {
             }
             None => {
                 // tar.gz has no writer in the public API; build it directly
-                let enc = flate2::write::GzEncoder::new(File::create(&arch).unwrap(), flate2::Compression::new(6));
+                let enc = flate2::write::GzEncoder::new(fs::File::create(&arch).unwrap(), flate2::Compression::new(6));
                 let mut tb = tar::Builder::new(enc);
                 tb.append_dir_all("proje", &root).unwrap();
                 tb.into_inner().unwrap().finish().unwrap();

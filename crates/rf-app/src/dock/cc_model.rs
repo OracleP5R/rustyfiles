@@ -741,6 +741,7 @@ pub fn wifi_text(s: &WifiSnapshot, net: Option<&NetworkSnapshot>, w: Words) -> T
 /// supports. (At first it was the
 /// connection's alone, as Windows' network properties and the quick settings of phones show it, and on a PC on Ethernet the tile then
 /// said nothing. macOS's detailed Wi-Fi menu also tells the card's supported modes while not connected.)
+#[cfg(test)]
 pub fn wifi_tag(s: &WifiSnapshot) -> Option<String> {
     match s.standard {
         Some(st) if s.power == Power::On => Some(st.short()),
@@ -749,11 +750,13 @@ pub fn wifi_tag(s: &WifiSnapshot) -> Option<String> {
 }
 
 /// "Wi-Fi 6E", or "Wi-Fi" when no standard is known.
+#[cfg(test)]
 pub fn wifi_title(s: &WifiSnapshot) -> String {
     wifi_tag(s).map_or_else(|| "Wi-Fi".into(), |t| format!("Wi-Fi {t}"))
 }
 
 /// The Bluetooth adapter's version, when Windows tells it: "5.4".
+#[cfg(test)]
 pub fn bluetooth_tag(s: &BluetoothSnapshot) -> Option<String> {
     s.version.map(str::to_string)
 }
@@ -770,6 +773,7 @@ pub fn bt_connected_key(voice: bool, music: bool) -> &'static str {
 }
 
 /// "Bluetooth 5.4", or "Bluetooth".
+#[cfg(test)]
 pub fn bluetooth_title(s: &BluetoothSnapshot) -> String {
     bluetooth_tag(s).map_or_else(|| "Bluetooth".into(), |t| format!("Bluetooth {t}"))
 }
