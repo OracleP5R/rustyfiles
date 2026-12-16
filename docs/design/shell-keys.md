@@ -179,7 +179,7 @@ through; the release is being processed and not yet committed, so the mask lands
 NOT RUN HERE. If the first live test shows both Starts opening, the mask is landing after the release; the alternative is to swallow
 the real release and send "E8 down, E8 up, Win up" in one call, which this increment does NOT do because a refused injection
 (UIPI, an elevated window in front) would leave the Windows key stuck down. A mask the system refuses is counted and logged
-("the system did not take the mask key"); for a bare tap the physical release still passes. A bounded UI task checks for the native Start host for up to 550 ms and asks the dock to take focus only if that host is foreground. Another command cancels the task. There is no synthetic release or escalation.
+("the system did not take the mask key"); for a bare tap the physical release still passes. A bounded UI task checks for the native Start host for up to 800 ms. It posts Escape directly to the verified foreground Start window, never globally, and waits up to 520 ms for focus to leave it before requesting the dock. Another command cancels the task. There is no synthetic release or escalation.
 
 ## Log-only mode
 
