@@ -29,6 +29,7 @@ mod addons_page;
 mod hyperdownload;
 mod hd_history;
 mod downloads_view;
+mod archive_dialog;
 mod archive_view;
 mod bookmarks;
 mod bulk_rename;
@@ -80,6 +81,7 @@ mod ui_stall;
 mod places;
 mod settings;
 mod settings_merge;
+mod sidebar_groups;
 mod shellless;
 pub mod shell;
 mod snip;
@@ -89,6 +91,7 @@ mod select_box;
 mod seasonal;
 mod settings_nav;
 mod settings_related;
+mod settings_reset;
 mod spring_load;
 mod suggest;
 mod notices;
@@ -98,6 +101,8 @@ mod taskbar_preview;
 mod update_splash;
 mod shelf_view;
 mod status_center;
+mod stopped_drives;
+mod usb_hotkey;
 mod transfer_view;
 mod tags;
 mod undo;
@@ -259,6 +264,8 @@ pub(crate) fn install_panic_log() {
         }
         // (the shell host's process also says it in the log, where the other exit reasons are)
         shell::exits::on_panic(info);
+        // Explorer's desktop icons, if a see-through desktop of this process hid them (issue 2782)
+        rf_win::desktop::explorer_icons::show_back_now();
         prev(info);
     }));
 }
@@ -942,6 +949,8 @@ pub fn main() {
         .format_timestamp_millis()
         .init();
     start_mark("logging");
+    // before any desktop of ours runs: Explorer's icons left hidden by a dock that was killed are shown again (issue 2782)
+    shell::cover::recover_explorer_icons();
     // `rustyfiles --shell-restart [--log=<filter>|--log=off]`: the running shell host (or dock) ends and starts again, the guard does not
     // count it as a crash; with `--log` the new one logs with that filter (kept in log-filter.txt until `--log=off`)
     if std::env::args().nth(1).as_deref() == Some("--shell-restart") {
@@ -1226,6 +1235,7 @@ pub fn main() {
         _ if select.is_some() => format!("{}{}", workspace::SELECT_PREFIX, select.as_deref().unwrap_or_default()),
         _ if win_e => workspace::WIN_E_ARG.to_string(),
         Some(Location::Path(p)) => p.to_string_lossy().into_owned(),
+        Some(Location::Home) => rf_core::history::HOME_SHELL_PARSING.to_owned(),
         Some(Location::RecycleBin) => "shell:RecycleBinFolder".to_string(),
         Some(Location::Shell { parsing, .. }) => format!("{}{parsing}", workspace::SHELL_PREFIX),
         // a search link goes on to the running window as a search link
@@ -1374,6 +1384,7 @@ pub fn main() {
         settings::apply_component_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
+        cx.set_global(stopped_drives::StoppedDrives::default());
         // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
         if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
             tags::prune_gone(cx);
@@ -1474,9 +1485,19 @@ pub fn main() {
         if !bar_preview {
             addons_page::start_checks(cx);
         }
-        // HyperDownload's browser registration, when an older rustyfiles wrote it without an extension id this one knows
+        // The add-ons move out of rustyfiles' own folder, where an update ended them (see `addons::root`); HyperDownload's browser
+        // registration then names its new place. Otherwise that registration is written again only when an older rustyfiles
+        // wrote it without an extension id this one knows.
         if std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview {
-            let _ = std::thread::Builder::new().name("hd-host".into()).spawn(hyperdownload::refresh_host_if_stale);
+            let _ = std::thread::Builder::new().name("hd-host".into()).spawn(|| {
+                if addons::move_out_of_the_app_folder().iter().any(|id| id == hyperdownload::ID) {
+                    hyperdownload::register_host();
+                } else {
+                    hyperdownload::refresh_host_if_stale();
+                }
+                // (the windowed add-ons in Start, where a search finds them; installs from before had none)
+                addons::sync_start_entries();
+            });
         }
         // DirectLook ayrı süreç: önceden başlatılır ki ilk Boşluk beklemesin (testlerde değil)
         if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview {
@@ -1528,6 +1549,7 @@ pub fn main() {
         // With "run in the background" on, the app stays in the notification area instead.
         background::init(cx);
         quick_search::init(cx);
+        usb_hotkey::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);

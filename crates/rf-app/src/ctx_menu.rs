@@ -392,20 +392,21 @@ impl FolderView {
 
     fn items_menu(&self, me: &Me, dir: &std::path::Path, items: &[PathBuf], cx: &mut Context<Self>) -> Menu {
         let single_dir = items.len() == 1 && self.selected_is_single_dir();
-        // one archive that opens like a folder: it can open in a new tab or window too (Discord, 2026-11-20)
-        let single_archive = items.len() == 1
-            && !single_dir
-            && cx.global::<crate::settings::Settings>().browse_archives
-            && items[0].exists()
-            && crate::archive_view::is_browsable(&items[0]);
-        let has_files = !self.selected_is_single_dir() || items.len() > 1;
-        let target_dir = if single_dir { items[0].clone() } else { dir.to_path_buf() };
-        let prefs = cx.global::<crate::settings::Settings>();
-        let (mp, show_flatten, explorer_theme) = (prefs.menu.clone(), prefs.show_flatten, prefs.windows_file_explorer_theme);
         // Members of an archive (ZIP, 7z, RAR... opened like a folder) have no file of their own: the rows that need one are left out
         // (a shortcut, running as administrator, compressing, tags, the Shelf, the terminal...), and the few that make sense take an
         // extracted copy first (the desktop background, installing a font). Copying out, dragging out, renaming and deleting inside work.
         let in_archive = items.iter().any(|p| crate::archive_view::split(p).is_some() && !p.exists());
+        // one archive that opens like a folder: it can open in a new tab or window too (Discord, 2026-11-20).
+        // An archive inside another archive counts too (issue 2973): it opens from its copy.
+        let single_archive = items.len() == 1
+            && !single_dir
+            && cx.global::<crate::settings::Settings>().browse_archives
+            && ((items[0].exists() && crate::archive_view::is_browsable(&items[0]))
+                || (in_archive && crate::archive_view::is_browsable_by_name(&items[0])));
+        let has_files = !self.selected_is_single_dir() || items.len() > 1;
+        let target_dir = if single_dir { items[0].clone() } else { dir.to_path_buf() };
+        let prefs = cx.global::<crate::settings::Settings>();
+        let (mp, show_flatten, explorer_theme) = (prefs.menu.clone(), prefs.show_flatten, prefs.windows_file_explorer_theme);
         let mut v: Vec<Item> = Vec::new();
 
         let open_icon = if explorer_theme {
@@ -441,6 +442,24 @@ impl FolderView {
         if mp.open {
             open_row = Some(v.len());
             v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_selected(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
+        }
+        // a shortcut's "Open file location" right under Open, as in Explorer (issue 317): its target's folder, with the target selected
+        if items.len() == 1 && !in_archive && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+            let link = items[0].clone();
+            v.push(Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), act(me, move |_, _, cx| {
+                let link = link.clone();
+                cx.spawn(async move |this, cx| {
+                    let target = cx.background_executor().spawn(async move { rf_win::shortcut::resolve(&link).ok().map(|i| i.target) }).await;
+                    let Some(target) = target.filter(|t| !t.as_os_str().is_empty()) else { return };
+                    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else { return };
+                    let (parent, name) = (parent.to_path_buf(), name.to_string_lossy().into_owned());
+                    let _ = this.update(cx, |v, cx| {
+                        v.set_reselect(name);
+                        v.navigate(Location::Path(parent), cx);
+                    });
+                })
+                .detach();
+            })));
         }
         // the commands of the file's own type go here, right below Open (see `raise`)
         let mut type_at = v.len();
@@ -538,7 +557,10 @@ impl FolderView {
             let link_items = items.to_vec();
             v.push(Item::action(t!("Kısayol oluştur"), icon(L::Link), move |_, _| create_shortcuts(link_items.clone())));
         }
-        if full && !self.is_search() && !in_archive {
+        // in the normal menu too when several items in a plain folder are selected (issue 3041: the website names this command
+        // but only the full menu showed it and Show more options holds the shell rows only)
+        let plain_folder = matches!(self.location(), Location::Path(_)) && !rf_win::ftp::is_ftp(dir) && rf_win::network::server_root(dir).is_none();
+        if !self.is_search() && !in_archive && (full || (items.len() > 1 && plain_folder)) {
             let sel = items.to_vec();
             v.push(Item::action(t!("Seçimle klasör oluştur"), icon(L::FolderInput), act(me, move |v, _, cx| v.folder_with_selection(sel.clone(), cx))));
         }
@@ -569,6 +591,11 @@ impl FolderView {
             let listed = cx.global::<crate::settings::Settings>().drive_places.contains(&d);
             let label = if listed { t!("Sürücüler bölümünden kaldır") } else { t!("Sürücüler bölümüne ekle") };
             v.push(Item::action(label, icon(L::HardDrive), move |_, cx| crate::places::toggle_drive_place(d.clone(), cx)));
+        }
+        // the sidebar's folder groups, while they are on: Add to group, Remove from group. In the short menu too, beside Pin to
+        // sidebar: they are there only for a user who switched the groups on, to fill them as quickly as OneCommander's
+        if single_dir && crate::archive_view::split(&target_dir).is_none() && target_dir.parent().is_some() {
+            v.extend(crate::sidebar_groups::menu_items(&target_dir, cx));
         }
         if full && single_dir && crate::archive_view::split(&target_dir).is_none() {
             let d = target_dir.clone();
@@ -856,11 +883,14 @@ impl FolderView {
     }
 
     /// The rows of "Klasöre taşı": a new folder for the selection (made, filled and then named in the list, as "Seçimle klasör
-    /// oluştur" does), then the folders the list shows here. From the loaded listing, so opening the menu reads nothing from the
-    /// disk; the move itself goes through the Status Center (progress, the same-name question, Undo).
+    /// oluştur" does), any other folder (discussion 2799), then the folders the list shows here. From the loaded listing, so opening
+    /// the menu reads nothing from the disk; the move itself goes through the Status Center (progress, the same-name question, Undo).
     fn move_to_items(&self, me: &Me, dir: &std::path::Path, items: &[PathBuf]) -> Vec<Item> {
-        let sel = items.to_vec();
-        let mut v = vec![Item::action(t!("Yeni klasör"), icon(L::FolderPlus), act(me, move |v, _, cx| v.folder_with_selection(sel.clone(), cx)))];
+        let (sel, any) = (items.to_vec(), items.to_vec());
+        let mut v = vec![
+            Item::action(t!("Yeni klasör"), icon(L::FolderPlus), act(me, move |v, _, cx| v.folder_with_selection(sel.clone(), cx))),
+            Item::action(t!("Klasör seç…"), icon(L::FolderSearch), move |_, cx| crate::status_center::move_pick(cx, any.clone())),
+        ];
         let shown = self.visible.iter().map(|&ei| self.entry(ei)).filter(|e| e.is_dir()).map(|e| &*e.name);
         let targets = move_targets(shown, items);
         if !targets.is_empty() {
@@ -1153,6 +1183,8 @@ pub enum BarMenu {
     Compress,
     /// The optional Extract button: the "Çıkar" submenu for the selected archives (discussion 677).
     Extract,
+    /// The optional Ferry button: the "Ferry ile gönder" submenu for the selection, the devices nearby in one click.
+    Ferry,
 }
 
 impl FolderView {
@@ -1205,6 +1237,14 @@ impl FolderView {
                     return;
                 }
                 extract_menu(&sel)
+            }
+            BarMenu::Ferry => {
+                let sel = self.selection_paths();
+                // (members of an archive have no file of their own to send, as in the right-click menu)
+                if sel.is_empty() || sel.iter().any(|p| crate::archive_view::split(p).is_some() && !p.exists()) {
+                    return;
+                }
+                crate::ferry::menu_items(&sel, cx)
             }
             BarMenu::More => {
                 // (what it holds: `MORE_KEYS`, less what `more_left_out` takes away)
@@ -1977,144 +2017,10 @@ fn compress(cx: &mut App, items: Vec<PathBuf>, format: rf_archive::Format) {
     crate::status_center::compress(cx, items, dest, format);
 }
 
-/// Files' "Create archive" dialog: name, format and compression level.
+/// Files' "Create archive" dialog (see `archive_dialog`), for the archive beside the first item.
 fn create_archive_dialog(items: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    use crate::prompt::{Button, Choice, Kind};
     let Some((dir, stem)) = archive_stem(&items) else { return };
-    let count = items.len();
-    let format = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let level = std::rc::Rc::new(std::cell::Cell::new(2usize));
-    let protect = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let split = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let dict = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    // (None = RAR, WinRAR's format: offered only when its Rar.exe is installed)
-    let mut formats = vec![
-        ("ZIP", Some(rf_archive::Format::Zip)),
-        ("7z", Some(rf_archive::Format::SevenZ)),
-        ("tar.zst", Some(rf_archive::Format::TarZst)),
-        ("tar.gz", Some(rf_archive::Format::TarGz)),
-        ("tar", Some(rf_archive::Format::Tar)),
-    ];
-    if crate::archive_view::winrar().is_some() {
-        formats.push(("RAR", None));
-    }
-    let choices = vec![
-        Choice { label: t!("Biçim").into(), options: formats.iter().map(|(n, _)| SharedString::from(*n)).collect(), selected: format.clone() },
-        Choice {
-            label: t!("Sıkıştırma düzeyi").into(),
-            options: vec![t!("Yok").into(), t!("Hızlı").into(), t!("Normal").into(), t!("En yüksek").into()],
-            selected: level.clone(),
-        },
-        // ZIP: AES-256; 7z: AES-256 with encrypted names
-        Choice { label: t!("Parola").into(), options: vec![t!("Yok").into(), t!("Parola koy…").into()], selected: protect.clone() },
-        // (parts as 7-Zip names them: name.zip.001, .002, ...)
-        Choice {
-            label: t!("Parçalara böl").into(),
-            options: std::iter::once(SharedString::from(t!("Yok"))).chain(SPLIT_SIZES.iter().map(|(n, _)| SharedString::from(*n))).collect(),
-            selected: split.clone(),
-        },
-        Choice {
-            label: t!("Sözlük boyutu (7z)").into(),
-            options: std::iter::once(SharedString::from(t!("Otomatik"))).chain(DICT_SIZES.iter().map(|(n, _)| SharedString::from(*n))).collect(),
-            selected: dict.clone(),
-        },
-    ];
-    let create = Button::new(t!("Oluştur"), Kind::Primary, move |name, window, cx| {
-        let name = name.unwrap_or_default();
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(t!("Bir ad girin").into());
-        }
-        if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-            return Err(t!("Ad şu karakterleri içeremez: \\ / : * ? \" < > |").into());
-        }
-        let lvl = [0, 1, 5, 9][level.get().min(3)];
-        let fmt = formats.get(format.get()).and_then(|f| f.1);
-        let volume_size = split.get().checked_sub(1).and_then(|i| SPLIT_SIZES.get(i)).map(|s| s.1);
-        let dict_size = dict.get().checked_sub(1).and_then(|i| DICT_SIZES.get(i)).map(|s| s.1);
-        let Some(fmt) = fmt else {
-            if volume_size.is_some() {
-                return Err(t!("RAR parçalara bölünemiyor; ZIP ya da 7z seçin").into());
-            }
-            let dest = dir.join(format!("{name}.rar"));
-            let items = items.clone();
-            if protect.get() == 1 {
-                let finish: Finish = Rc::new(move |cx, pw| crate::status_center::compress_rar(cx, items.clone(), dest.clone(), lvl, Some(pw)));
-                let d = dir.join(format!("{name}.rar"));
-                window.defer(cx, move |window, cx| archive_password(d, finish, None, window, cx));
-            } else {
-                crate::status_center::compress_rar(cx, items, dest, lvl, None);
-            }
-            return Ok(());
-        };
-        let dest = dir.join(format!("{name}.{}", fmt.extension()));
-        let opts = rf_archive::CompressOptions { password: None, dict_size, volume_size };
-        if protect.get() == 1 {
-            if !fmt.encrypts() {
-                return Err(t!("tar biçimleri parola desteklemez; ZIP ya da 7z seçin").into());
-            }
-            // asked after this dialog closes (one dialog at a time)
-            let items = items.clone();
-            let d = dest.clone();
-            let finish: Finish = Rc::new(move |cx, pw| {
-                let opts = rf_archive::CompressOptions { password: Some(pw), ..opts.clone() };
-                crate::status_center::compress_opts(cx, items.clone(), dest.clone(), fmt, lvl, opts)
-            });
-            window.defer(cx, move |window, cx| archive_password(d, finish, None, window, cx));
-            return Ok(());
-        }
-        crate::status_center::compress_opts(cx, items.clone(), dest, fmt, lvl, opts);
-        Ok(())
-    });
-    crate::prompt::show_with(
-        t!("Arşiv oluştur"),
-        Some(format!("{} — {}", crate::i18n::items(count),t!("uzantı biçime göre eklenir"))),
-        Some((stem, t!("Arşiv adı").to_string())),
-        choices,
-        vec![create, Button::cancel()],
-        window,
-        cx,
-    );
-}
-
-/// "Split into parts" sizes: e-mail attachments, a CD, FAT32's file limit (4 GB less 1 MB).
-const SPLIT_SIZES: &[(&str, u64)] = &[("25 MB", 25 << 20), ("100 MB", 100 << 20), ("700 MB", 700 << 20), ("1 GB", 1 << 30), ("4 GB", (4 << 30) - (1 << 20))];
-const DICT_SIZES: &[(&str, u64)] = &[("1 MB", 1 << 20), ("16 MB", 16 << 20), ("64 MB", 64 << 20), ("256 MB", 256 << 20)];
-
-type Finish = Rc<dyn Fn(&mut App, String)>;
-
-/// "Create archive" with a password: typed twice (`first` = the first entry), then `finish`.
-fn archive_password(dest: PathBuf, finish: Finish, first: Option<String>, window: &mut Window, cx: &mut App) {
-    use crate::prompt::{Button, Kind};
-    let again = first.is_some();
-    let title = if again { t!("Parolayı tekrar girin") } else { t!("Arşiv parolası") };
-    let msg = format!("{} — {}", rf_core::history::display_name(&dest), t!("Parolayı unutursanız arşiv açılamaz."));
-    let label = if again { t!("Oluştur") } else { t!("Devam") };
-    crate::prompt::show_secret(
-        title,
-        Some(msg),
-        t!("Parola").to_string(),
-        vec![
-            Button::new(label, Kind::Primary, move |text, window, cx| {
-                let pw = text.unwrap_or_default();
-                if pw.is_empty() {
-                    return Err(t!("Parola boş olamaz").into());
-                }
-                match &first {
-                    None => {
-                        let (d, f) = (dest.clone(), finish.clone());
-                        window.defer(cx, move |window, cx| archive_password(d, f, Some(pw), window, cx));
-                    }
-                    Some(p) if *p == pw => finish(cx, pw),
-                    Some(_) => return Err(t!("Parolalar eşleşmiyor").into()),
-                }
-                Ok(())
-            }),
-            Button::cancel(),
-        ],
-        window,
-        cx,
-    );
+    crate::archive_dialog::show(items, dir, stem, window, cx);
 }
 
 /// Whether a terminal can start in `dir`: not on an FTP site, not on a server's list of shares (`\\server`), and not in an archive
@@ -2126,6 +2032,10 @@ pub(crate) fn can_open_terminal(dir: &std::path::Path) -> bool {
 }
 
 pub(crate) fn open_terminal(d: PathBuf) {
+    if rf_win::shell::is_inalterm_selected() && crate::addons::installed(INALTERM).is_some() {
+        open_in_inalterm(d);
+        return;
+    }
     std::thread::spawn(move || {
         if can_open_terminal(&d) {
             let _ = rf_win::shell::open_terminal(&d);

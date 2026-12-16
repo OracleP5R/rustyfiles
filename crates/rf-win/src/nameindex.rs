@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use rf_core::attrs;
 
@@ -507,6 +507,8 @@ struct Build<'a> {
     chunks: &'a Mutex<Vec<Chunk>>,
     names: &'a Mutex<Names>,
     cancel: &'a AtomicBool,
+    /// Entries listed so far, while the build runs (the settings' status line shows it).
+    progress: &'a AtomicUsize,
 }
 
 /// Folders left out of the index: app data, caches, version-control internals and Windows
@@ -562,6 +564,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     }
     let frns: Vec<(u32, u64)> = flags.iter().zip(&file_ids).enumerate().filter(|(_, (f, id))| **f & DIR != 0 && **id != 0).map(|(k, (_, id))| (k as u32, *id)).collect();
     let base = b.next.fetch_add(lens.len() as u32, Ordering::Relaxed);
+    b.progress.fetch_add(lens.len(), Ordering::Relaxed);
     let ids: Vec<u32> = {
         // one lock per folder
         let mut table = b.names.lock().unwrap();
@@ -661,6 +664,13 @@ impl Index {
 
     /// Walks `root` (blocking; `cancel` stops it, returning what was found so far).
     pub fn build(root: &Path, cancel: &AtomicBool) -> Index {
+        Self::build_counting(root, cancel, &AtomicUsize::new(0))
+    }
+
+    /// [`Self::build`] that counts the entries listed so far in `progress` (a fresh counter per build).
+    /// The root counts as the first entry: it is known before the walk starts.
+    pub fn build_counting(root: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Index {
+        progress.store(1, Ordering::Relaxed);
         // the journal position before walking: whatever changes during the walk is read again
         let journal = crate::usn::query(root).map(|j| (j.id, j.next));
         let next = AtomicU32::new(1);
@@ -668,7 +678,7 @@ impl Index {
         let mut table = Names::new();
         table.intern(b"");
         let names = Mutex::new(table);
-        let b = Build { next: &next, chunks: &chunks, names: &names, cancel };
+        let b = Build { next: &next, chunks: &chunks, names: &names, cancel, progress };
         let spinning = crate::drives::seek_penalty(root) == Some(true);
         let _one_at_a_time = spinning.then(|| SPINNING_WALK.lock().unwrap_or_else(|e| e.into_inner()));
         if spinning {
@@ -979,28 +989,42 @@ impl Index {
         // score the matching names, keep the best few hundred (a common fragment matches tens
         // of thousands; the best are what is shown)
         const KEEP_NAMES: usize = 600;
-        let mut scored: Vec<(i32, u32)> = Vec::new();
-        for (w, &word) in matched.iter().enumerate() {
-            let mut bits = word;
-            while bits != 0 {
-                let b = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let k = (w * 64 + b) as u32;
-                if let Some(sc) = rank(std::str::from_utf8(self.names.get(k)).unwrap_or("")) {
-                    scored.push((sc, k));
-                }
+        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
+        // a run of names per thread (one letter matches most names), joined back in name order so
+        // that the sort below keeps the very names it kept on one thread
+        let per_w = matched.len().div_ceil(threads).max(1);
+        let mut parts: Vec<Vec<(i32, u32)>> = vec![Vec::new(); matched.len().div_ceil(per_w)];
+        std::thread::scope(|s| {
+            for (c, (words, scored)) in matched.chunks(per_w).zip(parts.iter_mut()).enumerate() {
+                s.spawn(move || {
+                    for (i, &word) in words.iter().enumerate() {
+                        let w = c * per_w + i;
+                        let mut bits = word;
+                        while bits != 0 {
+                            let b = bits.trailing_zeros() as usize;
+                            bits &= bits - 1;
+                            let k = (w * 64 + b) as u32;
+                            if let Some(sc) = rank(std::str::from_utf8(self.names.get(k)).unwrap_or("")) {
+                                scored.push((sc, k));
+                            }
+                        }
+                    }
+                });
             }
-        }
+        });
+        let mut scored = parts.concat();
         if scored.is_empty() {
             return Some(Vec::new());
         }
         scored.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         scored.truncate(KEEP_NAMES);
         let mut score_of: HashMap<u32, i32> = HashMap::with_capacity(scored.len());
+        // a bit per kept name: most entries are passed over without a look into the map
+        let mut kept = vec![0u64; matched.len()];
         for (sc, k) in &scored {
             score_of.insert(*k, *sc);
+            kept[*k as usize / 64] |= 1 << (*k % 64);
         }
-        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
         let n = self.parent.len();
         let per = n.div_ceil(threads).max(1);
         let found = Mutex::new(Vec::<(i32, u32, u32)>::new());
@@ -1010,7 +1034,7 @@ impl Index {
                 if lo >= hi {
                     break;
                 }
-                let (found, score_of) = (&found, &score_of);
+                let (found, score_of, kept) = (&found, &score_of, &kept);
                 s.spawn(move || {
                     let mut hits = Vec::new();
                     for i in lo.max(1)..hi {
@@ -1018,7 +1042,11 @@ impl Index {
                         if f & REMOVED != 0 || (dirs_only && f & DIR == 0) {
                             continue;
                         }
-                        let Some(&sc) = score_of.get(&self.name_id[i]) else { continue };
+                        let id = self.name_id[i];
+                        if kept.get(id as usize / 64).is_none_or(|w| w >> (id % 64) & 1 == 0) {
+                            continue;
+                        }
+                        let Some(&sc) = score_of.get(&id) else { continue };
                         if self.valid(i as u32, include_hidden, under) {
                             hits.push((sc, self.depth(i as u32), i as u32));
                         }
@@ -1504,6 +1532,17 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The build counts the entries it lists as it goes: the settings' status line reads the
+    /// counter while a slow build (a big share) runs.
+    #[test]
+    fn the_build_counts_its_entries() {
+        let root = tree("count");
+        let progress = AtomicUsize::new(0);
+        let ix = Index::build_counting(&root, &AtomicBool::new(false), &progress);
+        assert_eq!(progress.load(Ordering::Relaxed), ix.live());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn the_walk_enters_cloud_folders_but_not_junctions() {
         let dir = attrs::DIRECTORY | attrs::REPARSE_POINT;
@@ -1645,6 +1684,52 @@ mod tests {
         assert_eq!(got[0].1, root.join("a").join("rapor"));
         assert_eq!(got[1].1, root.join("a").join("b").join("rapor"));
         assert_eq!(got[2].0, 800); // Rapor.pdf
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The ranked search as it ran with its names scored on one thread.
+    fn ranked_on_one_thread(ix: &Index, pattern: &str, max: usize, rank: &(dyn Fn(&str) -> Option<i32> + Sync)) -> Vec<(i32, PathBuf, bool)> {
+        let (matched, _) = ix.name_matches(pattern);
+        let mut scored: Vec<(i32, u32)> = Vec::new();
+        for (w, &word) in matched.iter().enumerate() {
+            for b in (0..64).filter(|b| word >> b & 1 != 0) {
+                let k = (w * 64 + b) as u32;
+                if let Some(sc) = rank(std::str::from_utf8(ix.names.get(k)).unwrap_or("")) {
+                    scored.push((sc, k));
+                }
+            }
+        }
+        scored.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        scored.truncate(600);
+        let score_of: HashMap<u32, i32> = scored.iter().map(|&(sc, k)| (k, sc)).collect();
+        let mut hits: Vec<(i32, u32, u32)> = (1..ix.parent.len() as u32)
+            .filter(|&i| ix.flags[i as usize] & REMOVED == 0 && ix.valid(i, false, None))
+            .filter_map(|i| Some((*score_of.get(&ix.name_id[i as usize])?, ix.depth(i), i)))
+            .collect();
+        hits.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        hits.into_iter().take(max).map(|(sc, _, i)| (sc, ix.path(i), ix.flags[i as usize] & DIR != 0)).collect()
+    }
+
+    /// Scored on all threads, the ranked search keeps the names and the order it had on one: many
+    /// names of equal score, more than the 600 it keeps, so the cut falls among equals.
+    #[test]
+    fn ranked_search_on_all_threads_keeps_its_results() {
+        let root = std::env::temp_dir().join(format!("rf-nameindex-ties-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in 0..3 {
+            let dir = root.join(format!("klasör {d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..500 {
+                std::fs::write(dir.join(format!("a{} {d}-{i}.txt", "x".repeat(i % 7))), b"x").unwrap();
+            }
+        }
+        let ix = Index::build(&root, &AtomicBool::new(false));
+        let rank = |name: &str| name.contains('a').then(|| (name.len() % 3) as i32);
+        for max in [10, 700, 5000] {
+            let got = ix.search_ranked_entries("a", None, false, false, max, &rank).unwrap();
+            assert_eq!(got, ranked_on_one_thread(&ix, "a", max, &rank), "max {max}");
+        }
+        assert_eq!(ix.search_ranked_entries("a", None, false, false, 5000, &rank).unwrap().len(), 600);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
