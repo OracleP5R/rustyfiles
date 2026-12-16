@@ -175,6 +175,14 @@ pub fn front_out_of_reach() -> bool {
     pid != 0 && pid != std::process::id() && elevation_of(Some(pid)).unwrap_or(true)
 }
 
+/// Diagnostic snapshot only. Never return a process name, title or ID.
+pub fn foreground_elevated() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    if pid == 0 { None } else { elevation_of(Some(pid)) }
+}
+
 /// Whether the process `pid` (this one for `None`) runs elevated: `None` when its token cannot be read.
 fn elevation_of(pid: Option<u32>) -> Option<bool> {
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};

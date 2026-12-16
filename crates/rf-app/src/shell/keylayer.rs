@@ -317,6 +317,7 @@ struct GpuiActions<'a> {
 
 impl GpuiActions<'_> {
     fn watch_start(&mut self) {
+        let diagnostic = self.cx.global::<KeysHost>().diagnostic.is_some();
         let Some(stamp) = rf_win::window::last_input_stamp() else { return };
         let shared = self.shared.clone();
         let task = self.cx.spawn(async move |cx| {
@@ -352,7 +353,9 @@ impl GpuiActions<'_> {
                     }
                     let Some(hwnd) = cx.update(|cx| crate::dock::open_start_hwnd(cx)) else { continue };
                     if rf_win::window::switch_to_start_panel(hwnd, front) {
+                        if diagnostic { trace_focus("switch-immediate", hwnd); }
                         cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                        if diagnostic { trace_focus("switch-100ms", hwnd); }
                         log::warn!("start handoff: dock foreground={}", rf_win::window::foreground() == hwnd);
                         return;
                     }
@@ -482,6 +485,9 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn log(&mut self, line: &str) {
+        if self.cx.global::<KeysHost>().diagnostic.is_some() && (line.starts_with("start:") || line.starts_with("win+s:")) {
+            log::warn!("RFSTART {line}");
+        }
         log::info!("{line}");
     }
 }
@@ -511,7 +517,35 @@ pub(crate) fn toggle_show_desktop() {
     }
 }
 
+// A freshly created marker arms a short local session. No new timer or hook.
+struct StartDiagnostic {
+    since: std::time::Instant,
+    beats: u32,
+}
+
+impl StartDiagnostic {
+    fn armed() -> Option<Self> {
+        let marker = crate::settings::app_dir()?.join("start-diagnostic.enabled");
+        let age = marker.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+        if age >= Duration::from_secs(900) {
+            return None;
+        }
+        let role = ROLE.get();
+        log::warn!("RFSTART begin version={} role={role:?} duration=300s", env!("CARGO_PKG_VERSION"));
+        Some(Self { since: std::time::Instant::now(), beats: 0 })
+    }
+}
+
+fn trace_focus(stage: &str, target: isize) {
+    let front = rf_win::window::foreground();
+    let kind = if front == 0 { "none" } else if front == target { "dock" }
+        else if native_start_host(rf_win::dock::launch::program_of_window(front).as_deref()) { "native" } else { "other" };
+    let elevated = rf_win::single_instance::foreground_elevated();
+    log::warn!("RFSTART stage={stage} front={kind} elevated={elevated:?}");
+}
+
 struct KeysHost {
+    diagnostic: Option<StartDiagnostic>,
     service: KeyService<LowLevelHook>,
     log_only: bool,
     /// The last "ready" line written, so that the same state is not written again at every reload of the settings.
@@ -700,7 +734,7 @@ fn start(cx: &mut App) {
             }
         }
     });
-    cx.set_global(KeysHost { service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
+    cx.set_global(KeysHost { diagnostic: StartDiagnostic::armed(), service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
 }
 
 /// One beat: proves this thread is alive to the hook and lets the service look at the hook. False when the layer is gone.
@@ -709,7 +743,31 @@ fn beat_once(cx: &mut App) -> bool {
         return false;
     }
     let fullscreen = windows_switcher_takes_full_screen(crate::dock::is_fullscreen(cx), super::live::current());
-    if matches!(cx.global_mut::<KeysHost>().service.heartbeat(fullscreen), Beat::GaveUp) {
+    let host = cx.global_mut::<KeysHost>();
+    let beat = host.service.heartbeat(fullscreen);
+    if let Some(session) = &mut host.diagnostic {
+        let active = session.since.elapsed() < Duration::from_secs(300);
+        let periodic = session.beats % 20 == 0;
+        session.beats += 1;
+        let installed = host.service.installed();
+        if let Some(shared) = host.service.shared() {
+            shared.start_trace.enable(active);
+            let counts = shared.start_trace.drain();
+            if periodic || counts != [0; 8] || matches!(beat, Beat::Reinstalled(_)) {
+                let [down, up, stale, cleared, taken, forwarded, masked, refused] = counts;
+                let elevated = rf_win::single_instance::foreground_elevated();
+                let role = ROLE.get();
+                log::warn!("RFSTART role={role:?} hook={installed} state={beat:?} elevated={elevated:?} win={} search={} shell={} log_only={} down={down} up={up} stale={stale} cleared={cleared} taken={taken} passed={forwarded} masked={masked} refused={refused}", shared.win_on(), shared.search_on(), shared.combos_on(), shared.log_only());
+            }
+        } else if periodic {
+            log::warn!("RFSTART hook={installed} state={beat:?} no shared layer");
+        }
+        if !active {
+            host.diagnostic = None;
+            log::warn!("RFSTART end");
+        }
+    }
+    if matches!(beat, Beat::GaveUp) {
         log::debug!("keys: the layer has given up");
     }
     true
@@ -717,6 +775,18 @@ fn beat_once(cx: &mut App) -> bool {
 
 fn on_posted(p: Posted, cx: &mut App) {
     let Some((log_only, shared)) = cx.try_global::<KeysHost>().and_then(|h| h.service.shared().map(|s| (h.log_only, s))) else { return };
+    if cx.global::<KeysHost>().diagnostic.is_some() {
+        let stage = match p {
+            Posted::StartTap => Some("tap-dispatch"),
+            Posted::StartHandoff => Some("fallback-dispatch"),
+            Posted::WinCombo(Combo::Search) => Some("search-dispatch"),
+            Posted::WinCombo(Combo::Explorer) => Some("files-dispatch"),
+            _ => None,
+        };
+        if let Some(stage) = stage {
+            trace_focus(stage, 0);
+        }
+    }
     // A newer command supersedes any pending handoff.
     cx.global_mut::<KeysHost>().handoff = None;
     let mut actions = GpuiActions { cx, shared: shared.clone() };

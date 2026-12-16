@@ -115,6 +115,14 @@ impl KeyLayer {
         let stale = self.shared.stale();
         let log_only = self.shared.log_only();
 
+        if !k.injected() && matches!(k.vk, VK_LWIN | VK_RWIN) {
+            let trace = &self.shared.start_trace;
+            trace.count(if k.down { &trace.down } else { &trace.up });
+            if stale {
+                trace.count(&trace.stale);
+            }
+        }
+
         // ---- the keys of Win+E / Win+D that were taken: their repeats and their release follow their press, whatever state the layer is in
         if let Some(slot) = combo_slot(k.vk)
             && self.combo_down[slot]
@@ -143,6 +151,7 @@ impl KeyLayer {
             // If neither Windows key is down, the belief is stale, so let the typing pass.
             if k.down && !k.injected() && combo_slot(k.vk).is_some() && (shell_combos || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_SPACE | super::machine::VK_TAB)) &&
                 self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
+                self.shared.start_trace.count(&self.shared.start_trace.cleared);
                 self.win.forget_held();
                 self.held.lwin = false;
                 self.held.rwin = false;
@@ -152,7 +161,9 @@ impl KeyLayer {
             let modifier_held = k.mods.shift() || k.mods.ctrl() || alt;
             // (Win+Shift+S needs to know that Shift is the ONLY modifier held)
             let shift_only = k.mods.shift() && !k.mods.ctrl() && !alt;
-            match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, shell_combos) {
+            let outcome = self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, shell_combos);
+            let shortcut = matches!(&outcome, WinOutcome::Combo(_));
+            match outcome {
                 WinOutcome::Tap if win_key => {
                     // An elevated foreground app can block the mask. In that case
                     // leave Start to Windows, without swallowing the physical Win-up.
@@ -181,6 +192,10 @@ impl KeyLayer {
                     taken = true;
                 }
                 _ => {}
+            }
+            if shortcut {
+                let trace = &self.shared.start_trace;
+                trace.count(if taken && !log_only { &trace.taken } else { &trace.passed });
             }
             if !self.win.any_down() {
                 self.combo_masked = false;
@@ -244,9 +259,15 @@ impl KeyLayer {
     }
 
     fn send_mask(&self, log_only: bool) -> bool {
-        if log_only || self.mask.send() {
+        if log_only {
             return true;
         }
+        let trace = &self.shared.start_trace;
+        if self.mask.send() {
+            trace.count(&trace.masked);
+            return true;
+        }
+        trace.count(&trace.refused);
         self.shared.note_mask_failed();
         false
     }
@@ -380,6 +401,20 @@ mod tests {
     }
 
     // ---------------------------------------------------------------- the Windows key
+
+    #[test]
+    fn diagnostic_counts_are_opt_in_and_drained_without_changing_routing() {
+        let mut r = rig();
+        r.win_down(VK_LWIN);
+        r.win_up(VK_LWIN);
+        assert_eq!(r.shared.start_trace.drain(), [0; 8]);
+        r.shared.start_trace.enable(true);
+        assert!(!r.win_down(VK_LWIN));
+        assert!(!r.win_up(VK_LWIN));
+        assert_eq!(r.shared.start_trace.drain(), [1, 1, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(r.shared.start_trace.drain(), [0; 8]);
+        assert_eq!(r.posted(), vec![Posted::StartTap, Posted::StartTap]);
+    }
 
     #[test]
     fn a_clean_tap_of_the_windows_key_sends_the_mask_once_posts_one_start_toggle_and_lets_both_events_pass() {
