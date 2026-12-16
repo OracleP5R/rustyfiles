@@ -452,23 +452,20 @@ pub fn native_start_host(program: Option<&std::path::Path>) -> bool {
     })
 }
 
-/// Request dismissal only from the verified native Start HWND. Unlike global
-/// keyboard injection, a focus change cannot redirect Escape to a console.
-pub fn dismiss_native_start(front: isize) -> bool {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
-    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
-    if front == 0 || !native_start_host(crate::dock::launch::program_of_window(front).as_deref())
-        || foreground() != front {
-        return false;
-    }
-    let target = HWND(front as *mut _);
-    let key = WPARAM(VK_ESCAPE.0 as usize);
-    // Escape scan code 1, repeat count 1, previous/transition bits on release.
+/// Switch only to our own visible dock panel, never send input to SearchHost.
+pub fn switch_to_start_panel(panel: isize, front: isize) -> bool {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible, SwitchToThisWindow};
+    let hwnd = HWND(panel as *mut _);
+    let mut pid = 0;
     unsafe {
-        PostMessageW(Some(target), WM_KEYDOWN, key, LPARAM(0x00010001)).is_ok()
-            && PostMessageW(Some(target), WM_KEYUP, key, LPARAM(0xc0010001u32 as isize)).is_ok()
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != GetCurrentProcessId() || !IsWindowVisible(hwnd).as_bool() || foreground() != front {
+            return false;
+        }
+        SwitchToThisWindow(hwnd, true);
     }
+    true
 }
 
 /// A window for a log line: handle, process, class and title.

@@ -83,7 +83,7 @@ pub(crate) mod own_pins;
 pub(crate) mod parts;
 pub(crate) mod parts_status;
 mod panel;
-pub(crate) use panel::start_pending_or_open;
+pub(crate) use panel::{open_start_hwnd, start_pending_or_open};
 pub(crate) mod panel_parts;
 mod plan;
 mod popup_win;
@@ -181,7 +181,12 @@ pub fn open_system_menu(cx: &mut App) -> bool {
 pub fn open_search(cx: &mut App) -> bool {
     let s = cx.try_global::<crate::settings::Settings>();
     if s.is_none_or(|s| s.dock_own_start) && !s.is_some_and(|s| s.dock_search_hypersearch) {
-        panel::toggle_start_reported(cx)
+        if panel::start_pending_or_open(cx) {
+            panel::focus_start_field(cx);
+            true
+        } else {
+            panel::toggle_start_reported(cx)
+        }
     } else {
         actions::open_quick_search();
         true
