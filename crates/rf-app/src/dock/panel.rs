@@ -360,6 +360,15 @@ pub fn is_open(cx: &App) -> bool {
     panel(cx).is_some_and(|p| p.open.is_some() || p.after.is_some())
 }
 
+/// Never activate a hidden, closing or not-yet-created panel.
+pub(crate) fn open_start_hwnd(cx: &App) -> Option<isize> {
+    let p = panel(cx)?;
+    if p.open != Some(PanelId::START) {
+        return None;
+    }
+    p.slot(PanelId::START).map(|s| s.hwnd).filter(|&h| h != 0)
+}
+
 pub(crate) fn start_pending_or_open(cx: &App) -> bool {
     panel(cx).is_some_and(|p| p.open == Some(PanelId::START) || p.after == Some(PanelId::START)) || more::is_making(PanelId::START)
 }

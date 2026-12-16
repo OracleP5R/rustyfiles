@@ -250,7 +250,8 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
             } else if a.open_search() {
                 a.log("win+s: the dock's search");
             } else {
-                a.log("win+s: the dock's search could not be opened");
+                a.open_quick_search();
+                a.log("win+s: dock unavailable, requested quick search");
             }
         }
         Posted::WinCombo(Combo::ControlCentre) => {
@@ -305,8 +306,8 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
 
 use rf_win::window::native_start_host;
 
-fn handoff_target(origin: isize, origin_is_start: bool, next: isize) -> bool {
-    next != 0 && (origin == 0 || origin_is_start || next == origin)
+fn search_wanted(dock_owns_win: bool, replacement_shell: bool, opted_in: bool) -> bool {
+    dock_owns_win && (replacement_shell || opted_in)
 }
 
 struct GpuiActions<'a> {
@@ -315,7 +316,7 @@ struct GpuiActions<'a> {
 }
 
 impl GpuiActions<'_> {
-    fn watch_start(&mut self, origin: isize) {
+    fn watch_start(&mut self) {
         let Some(stamp) = rf_win::window::last_input_stamp() else { return };
         let shared = self.shared.clone();
         let task = self.cx.spawn(async move |cx| {
@@ -334,31 +335,29 @@ impl GpuiActions<'_> {
                 if !native_start_host(rf_win::dock::launch::program_of_window(front).as_deref()) {
                     continue;
                 }
-                if !unchanged() || !rf_win::window::dismiss_native_start(front) {
+                // Posted Escape was ignored by SearchHost. Instead make sure
+                // our panel exists, then switch to it outside the GPUI borrow.
+                if !unchanged() || rf_win::window::foreground() != front {
                     return;
                 }
-                for wait in [40, 80, 160, 240] {
+                let ready = cx.update(|cx| crate::dock::start_pending_or_open(cx) || crate::dock::toggle_start(cx));
+                if !ready {
+                    log::warn!("start handoff: dock unavailable");
+                    return;
+                }
+                for wait in [25, 50, 100, 150] {
                     cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
-                    if !unchanged() {
+                    if !unchanged() || rf_win::window::foreground() != front {
                         return;
                     }
-                    let next = rf_win::window::foreground();
-                    if next == 0 || next == front {
-                        continue;
-                    }
-                    if !handoff_target(origin, origin == front, next)
-                        || native_start_host(rf_win::dock::launch::program_of_window(next).as_deref()) {
+                    let Some(hwnd) = cx.update(|cx| crate::dock::open_start_hwnd(cx)) else { continue };
+                    if rf_win::window::switch_to_start_panel(hwnd, front) {
+                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                        log::warn!("start handoff: dock foreground={}", rf_win::window::foreground() == hwnd);
                         return;
                     }
-                    cx.update(|cx| {
-                        if unchanged() && rf_win::window::foreground() == next && !crate::dock::start_pending_or_open(cx) {
-                            let accepted = crate::dock::toggle_start(cx);
-                            log::warn!("start handoff: native panel dismissed, dock accepted={accepted}");
-                        }
-                    });
-                    return;
                 }
-                log::warn!("start handoff: native panel retained focus");
+                log::warn!("start handoff: no visible Start panel");
                 return;
             }
         });
@@ -368,17 +367,16 @@ impl GpuiActions<'_> {
 
 impl Actions for GpuiActions<'_> {
     fn start_handoff(&mut self) {
-        self.watch_start(rf_win::window::foreground());
+        self.watch_start();
     }
 
     fn toggle_start(&mut self) -> bool {
-        let origin = rf_win::window::foreground();
         let opening = !crate::dock::start_pending_or_open(self.cx);
         let done = crate::dock::toggle_start(self.cx);
         // An accepted mask does not guarantee that Windows stayed closed.
         // Never retry a close or the deliberate Windows fallback.
         if opening && done {
-            self.watch_start(origin);
+            self.watch_start();
         }
         done
     }
@@ -617,8 +615,8 @@ fn apply(cx: &mut App, role: Role) {
     host.service.set_win_e(win_e);
     // (the dock stands in for Windows' taskbar, whose Win+1 .. Win+9 then do nothing: issue 91, beside Explorer too)
     host.service.set_digits(role == Role::Dock && win && dock_enabled);
-    // (Win+S and Win+Q only when asked for: Windows' search is what they always opened)
-    host.service.set_search(role == Role::Dock && win && dock_enabled && win_search);
+    // In shell mode Explorer is absent; beside Explorer respect the opt-in.
+    host.service.set_search(search_wanted(role == Role::Dock && win && dock_enabled, combos, win_search));
     // (Win+A and Win+N, beside Explorer too: its Quick Settings and notification panel are not the dock's. Each only while the dock's
     // own panel is on, as the dock's own buttons open it only then)
     let (own_cc, own_notes) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_own_control_centre, s.dock_own_notifications));
@@ -730,11 +728,11 @@ mod win_e_tests {
     use super::{Role, win_e_wanted};
 
     #[test]
-    fn handoff_does_not_follow_an_unrelated_focus_change() {
-        assert!(super::handoff_target(10, false, 10));
-        assert!(!super::handoff_target(10, false, 20));
-        assert!(!super::handoff_target(10, true, 0));
-        assert!(super::handoff_target(10, true, 20));
+    fn search_has_a_handler_without_explorer_and_respects_opt_in_beside_it() {
+        assert!(super::search_wanted(true, true, false));
+        assert!(!super::search_wanted(true, false, false));
+        assert!(super::search_wanted(true, false, true));
+        assert!(!super::search_wanted(false, true, true));
     }
 
     #[test]
