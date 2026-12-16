@@ -82,7 +82,39 @@ pub struct Reset {
     pub give_up: bool,
 }
 
+/// Fixed categories only. No event stream, character data, or key codes.
+#[derive(Default)]
+pub struct StartTrace {
+    enabled: AtomicBool,
+    pub(crate) down: AtomicU32,
+    pub(crate) up: AtomicU32,
+    pub(crate) stale: AtomicU32,
+    pub(crate) cleared: AtomicU32,
+    pub(crate) taken: AtomicU32,
+    pub(crate) passed: AtomicU32,
+    pub(crate) masked: AtomicU32,
+    pub(crate) refused: AtomicU32,
+}
+
+impl StartTrace {
+    pub fn enable(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub(crate) fn count(&self, counter: &AtomicU32) {
+        if self.enabled.load(Ordering::Relaxed) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn drain(&self) -> [u32; 8] {
+        [&self.down, &self.up, &self.stale, &self.cleared, &self.taken, &self.passed, &self.masked, &self.refused]
+            .map(|n| n.swap(0, Ordering::Relaxed))
+    }
+}
+
 pub struct Shared {
+    pub start_trace: StartTrace,
     clock: Arc<Clock>,
     win_on: AtomicBool,
     alt_on: AtomicBool,
@@ -124,6 +156,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(clock: Arc<Clock>, log_only: bool) -> Shared {
         Shared {
+            start_trace: StartTrace::default(),
             clock,
             win_on: AtomicBool::new(false),
             alt_on: AtomicBool::new(false),

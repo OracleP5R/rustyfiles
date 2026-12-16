@@ -123,3 +123,30 @@ sync PRs if newer upstream changes supersede them. If publication fails *after*
 merge, check Releases for a draft or existing tag before retrying: the next
 scheduled run skips integrated commits. If neither exists, manually run
 **Build and publish Windows release** on `main` to rebuild and publish.
+
+## Start diagnostics (1.3.18, installed build)
+
+Opt in just before starting the dock. In normal PowerShell:
+
+```powershell
+New-Item -ItemType File -Force "$env:APPDATA\rustyfiles\start-diagnostic.enabled"
+```
+
+Restart the dock or sign out and back in within 15 minutes. A running hook
+will not notice the marker until restarted. Each newly started keyboard layer
+with a fresh marker reports for five minutes using the existing heartbeat.
+After seeing `RFSTART begin`, remove the marker to prevent rearming:
+
+```powershell
+Remove-Item -LiteralPath "$env:APPDATA\rustyfiles\start-diagnostic.enabled"
+```
+
+Compare a bare Win tap, Win+S and Win+E in normal and elevated consoles.
+Use empty prompts, never press Enter, and leave a pause between tests.
+Filter `rustyfiles.log` for RFSTART only. Counts per heartbeat: down/up are
+physical Windows key edges seen by the layer, stale counts edges during stale
+heartbeats, cleared means an asynchronous modifier probe cleared the held
+state, taken/passed count recognized chords, masked/refused count mask calls
+(including Alt). Elevation is sampled at reporting time, not at hardware input;
+None means unavailable. No typed characters, titles, process names, or raw
+key data are collected by this diagnostic. No upload is performed.
