@@ -318,6 +318,10 @@ fn native_start_host(program: Option<&std::path::Path>) -> bool {
     program.and_then(|path| path.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
 }
 
+fn handoff_target(origin: isize, origin_is_start: bool, next: isize) -> bool {
+    next != 0 && (origin == 0 || origin_is_start || next == origin)
+}
+
 struct GpuiActions<'a> {
     cx: &'a mut App,
     shared: Arc<Shared>,
@@ -325,13 +329,13 @@ struct GpuiActions<'a> {
 
 impl Actions for GpuiActions<'_> {
     fn start_handoff(&mut self) {
-        // Elevated consoles can reject the mask. Wait for native Start to take
-        // focus, then let the dock activate normally so Start loses focus. Never
-        // send Escape, fake a key release or interact with the elevated console.
+        // Native Start can retain focus despite a dock activation request.
+        // Dismiss it first and verify focus returned before opening our panel.
         let shared = self.shared.clone();
         let task = self.cx.spawn(async move |cx| {
             let origin = rf_win::window::foreground();
-            for delay in [40, 60, 100, 150, 200] {
+            let origin_is_start = native_start_host(rf_win::dock::launch::program_of_window(origin).as_deref());
+            for delay in [40, 60, 100, 150, 200, 250] {
                 cx.background_executor().timer(std::time::Duration::from_millis(delay)).await;
                 if !shared.win_on() {
                     return;
@@ -340,19 +344,34 @@ impl Actions for GpuiActions<'_> {
                 if front == 0 {
                     continue;
                 }
-                let program = rf_win::dock::launch::program_of_window(front);
-                if native_start_host(program.as_deref()) {
-                    cx.update(|cx| {
-                        if rf_win::window::foreground() == front && shared.win_on() {
-                            crate::dock::toggle_start(cx);
+                if native_start_host(rf_win::dock::launch::program_of_window(front).as_deref()) {
+                    if !rf_win::window::dismiss_native_start(front) {
+                        log::warn!("start handoff: native dismissal request failed or focus changed");
+                        return;
+                    }
+                    for wait in [30, 50, 90, 150, 200] {
+                        cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                        let next = rf_win::window::foreground();
+                        if next == 0 || next == front {
+                            continue;
                         }
-                    });
+                        if !shared.win_on() || !handoff_target(origin, origin_is_start, next)
+                            || native_start_host(rf_win::dock::launch::program_of_window(next).as_deref()) {
+                            return;
+                        }
+                        let opened = cx.update(|cx| rf_win::window::foreground() == next && crate::dock::toggle_start(cx));
+                        log::info!("start handoff: native focus released, dock toggle accepted={opened}");
+                        return;
+                    }
+                    log::warn!("start handoff: native Start retained focus");
                     return;
                 }
-                if front != origin {
+                if origin != 0 && front != origin {
+                    log::info!("start handoff: another window took focus");
                     return;
                 }
             }
+            log::warn!("start handoff: native Start was not detected");
         });
         self.cx.global_mut::<KeysHost>().handoff = Some(task);
     }
@@ -734,6 +753,14 @@ fn on_posted(p: Posted, cx: &mut App) {
 #[cfg(test)]
 mod win_e_tests {
     use super::{Role, win_e_wanted};
+
+    #[test]
+    fn handoff_does_not_follow_an_unrelated_focus_change() {
+        assert!(super::handoff_target(10, false, 10));
+        assert!(!super::handoff_target(10, false, 20));
+        assert!(!super::handoff_target(10, true, 0));
+        assert!(super::handoff_target(10, true, 20));
+    }
 
     #[test]
     fn only_the_native_start_host_can_trigger_a_handoff() {
