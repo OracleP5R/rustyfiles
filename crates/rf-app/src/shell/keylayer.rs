@@ -92,6 +92,8 @@ pub fn ready_line(win_key: bool, own_switcher: bool, combos: bool, log_only: boo
 pub trait Actions {
     /// Opens the Start panel, or closes it when it is open. False when it could not be opened.
     fn toggle_start(&mut self) -> bool;
+    /// The native menu may be opening after a refused mask.
+    fn start_handoff(&mut self) {}
     /// Asks Windows to open ITS Start (a tap of the Windows key, sent as an injected event, which the layer ignores). The way out when
     /// our panel could not open after the layer had already kept Windows' Start shut for this tap.
     fn windows_start(&mut self);
@@ -137,6 +139,11 @@ pub trait Actions {
 /// Does what a post asks. In log-only mode nothing is done and the line says what would have been.
 pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
     match p {
+        Posted::StartHandoff => {
+            if !log_only && shared.win_on() {
+                a.start_handoff();
+            }
+        }
         Posted::StartTap => {
             if log_only {
                 a.log("start: would toggle (log only)");
@@ -306,12 +313,50 @@ pub fn is_windows_start(described: &str) -> bool {
     d.contains("startmenuexperiencehost.exe") || d.contains("searchhost.exe")
 }
 
+// Match the foreground executable, not a title or a Windows search session.
+fn native_start_host(program: Option<&std::path::Path>) -> bool {
+    program.and_then(|path| path.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
+}
+
 struct GpuiActions<'a> {
     cx: &'a mut App,
     shared: Arc<Shared>,
 }
 
 impl Actions for GpuiActions<'_> {
+    fn start_handoff(&mut self) {
+        // Elevated consoles can reject the mask. Wait for native Start to take
+        // focus, then let the dock activate normally so Start loses focus. Never
+        // send Escape, fake a key release or interact with the elevated console.
+        let shared = self.shared.clone();
+        let task = self.cx.spawn(async move |cx| {
+            let origin = rf_win::window::foreground();
+            for delay in [40, 60, 100, 150, 200] {
+                cx.background_executor().timer(std::time::Duration::from_millis(delay)).await;
+                if !shared.win_on() {
+                    return;
+                }
+                let front = rf_win::window::foreground();
+                if front == 0 {
+                    continue;
+                }
+                let program = rf_win::dock::launch::program_of_window(front);
+                if native_start_host(program.as_deref()) {
+                    cx.update(|cx| {
+                        if rf_win::window::foreground() == front && shared.win_on() {
+                            crate::dock::toggle_start(cx);
+                        }
+                    });
+                    return;
+                }
+                if front != origin {
+                    return;
+                }
+            }
+        });
+        self.cx.global_mut::<KeysHost>().handoff = Some(task);
+    }
+
     fn toggle_start(&mut self) -> bool {
         let done = crate::dock::toggle_start(self.cx);
         // Whether the mask key kept Windows' own Start shut cannot be seen from the hook: only from what is in front a moment later
@@ -482,6 +527,7 @@ struct KeysHost {
     // (kept alive: dropping a task stops it)
     _beat: Task<()>,
     _posts: Task<()>,
+    handoff: Option<Task<()>>,
 }
 
 impl Global for KeysHost {}
@@ -662,7 +708,7 @@ fn start(cx: &mut App) {
             }
         }
     });
-    cx.set_global(KeysHost { service, log_only, last_ready: String::new(), _beat: beat, _posts: posts });
+    cx.set_global(KeysHost { service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
 }
 
 /// One beat: proves this thread is alive to the hook and lets the service look at the hook. False when the layer is gone.
@@ -679,6 +725,8 @@ fn beat_once(cx: &mut App) -> bool {
 
 fn on_posted(p: Posted, cx: &mut App) {
     let Some((log_only, shared)) = cx.try_global::<KeysHost>().and_then(|h| h.service.shared().map(|s| (h.log_only, s))) else { return };
+    // A newer command supersedes any pending handoff.
+    cx.global_mut::<KeysHost>().handoff = None;
     let mut actions = GpuiActions { cx, shared: shared.clone() };
     handle(p, log_only, &shared, &mut actions);
 }
@@ -686,6 +734,16 @@ fn on_posted(p: Posted, cx: &mut App) {
 #[cfg(test)]
 mod win_e_tests {
     use super::{Role, win_e_wanted};
+
+    #[test]
+    fn only_the_native_start_host_can_trigger_a_handoff() {
+        use std::path::Path;
+        assert!(super::native_start_host(Some(Path::new("Windows/STARTMENUEXPERIENCEHOST.EXE"))));
+        for other in ["cmd.exe", "SearchHost.exe", "StartMenuExperienceHost.exe/app.exe"] {
+            assert!(!super::native_start_host(Some(Path::new(other))));
+        }
+        assert!(!super::native_start_host(None));
+    }
 
     #[test]
     fn win_e_is_taken_by_one_process_only_and_only_for_the_default_file_manager() {

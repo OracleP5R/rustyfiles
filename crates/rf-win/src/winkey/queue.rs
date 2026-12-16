@@ -14,6 +14,8 @@ use crate::switcher::chord::{Dir, Effect, Scope};
 pub enum Posted {
     /// A clean tap of the Windows key ended: toggle the Start panel.
     StartTap,
+    /// The tap passed to Windows. Only hand off if native Start actually appears.
+    StartHandoff,
     /// An effect of the Alt+Tab chord. `seq` numbers the openings: an `Open` carries the number of the opening it starts, the other
     /// effects the number of the opening they belong to.
     Chord { effect: Effect, seq: u16 },
@@ -24,6 +26,7 @@ pub enum Posted {
     WinCombo(Combo),
 }
 
+const CODE_HANDOFF: u32 = 26;
 const CODE_START: u32 = 1;
 const CODE_LOST: u32 = 2;
 const CODE_COMBO_EXPLORER: u32 = 3;
@@ -85,6 +88,7 @@ impl Posted {
     pub fn encode(self) -> u32 {
         match self {
             Posted::StartTap => CODE_START,
+            Posted::StartHandoff => CODE_HANDOFF,
             Posted::Lost => CODE_LOST,
             Posted::WinCombo(Combo::Explorer) => CODE_COMBO_EXPLORER,
             Posted::WinCombo(Combo::Desktop) => CODE_COMBO_DESKTOP,
@@ -108,6 +112,7 @@ impl Posted {
     pub fn decode(v: u32) -> Option<Posted> {
         match v & 0xFFFF {
             CODE_START => Some(Posted::StartTap),
+            CODE_HANDOFF => Some(Posted::StartHandoff),
             CODE_LOST => Some(Posted::Lost),
             CODE_COMBO_EXPLORER => Some(Posted::WinCombo(Combo::Explorer)),
             CODE_COMBO_DESKTOP => Some(Posted::WinCombo(Combo::Desktop)),
@@ -213,6 +218,7 @@ mod tests {
 
     #[test]
     fn every_post_survives_the_trip_through_one_u32() {
+        assert_eq!(Posted::decode(Posted::StartHandoff.encode()), Some(Posted::StartHandoff));
         assert_eq!(Posted::decode(Posted::StartTap.encode()), Some(Posted::StartTap));
         assert_eq!(Posted::decode(Posted::Lost.encode()), Some(Posted::Lost));
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Explorer).encode()), Some(Posted::WinCombo(Combo::Explorer)));

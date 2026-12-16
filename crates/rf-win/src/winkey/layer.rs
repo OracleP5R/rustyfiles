@@ -158,6 +158,8 @@ impl KeyLayer {
                     // leave Start to Windows, without swallowing the physical Win-up.
                     if self.send_mask(log_only) {
                         self.shared.post(Posted::StartTap);
+                    } else {
+                        self.shared.post(Posted::StartHandoff);
                     }
                 }
                 WinOutcome::Combo(c)
@@ -856,7 +858,7 @@ mod tests {
             assert!(!r.win_down(key));
             assert!(!r.win_up(key));
             assert_eq!(r.shared.mask_failures(), 1);
-            assert!(r.posted().is_empty(), "do not open a second Start menu");
+            assert_eq!(r.posted(), vec![Posted::StartHandoff], "never toggle blindly on rejection");
             r.mask.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
             assert!(!r.win_down(key));
             assert!(!r.win_up(key));
