@@ -1328,7 +1328,9 @@ fn session_key(left: &[String], panes: &[crate::settings::SessionPane], marks: &
 /// What a launch message opens: a folder (or Home), and maybe a name to select there.
 pub fn parse_launch(msg: &str) -> (Location, Option<String>) {
     let m = msg.trim();
-    let m = if m == WIN_E_ARG { WIN_E_PLACE } else { m };
+    if m == WIN_E_ARG {
+        return (Location::Home, None);
+    }
     if let Some(rest) = m.strip_prefix(SHELL_PREFIX) {
         let (parsing, name) = rest.split_once('\t').unwrap_or((rest, ""));
         return (Location::Shell { parsing: parsing.to_string(), name: name.to_string() }, None);
@@ -1542,6 +1544,12 @@ pub(crate) fn can_restore_win_e_session(prefs: &crate::settings::Settings) -> bo
     prefs.run_in_background && prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty()
 }
 
+/// Win+E carries no explicit shell destination. Resolve it in the receiving
+/// process, where the current settings (including a custom folder) are known.
+pub(crate) fn win_e_target(prefs: &crate::settings::Settings) -> Location {
+    startup_folder(prefs).map(Location::Path).unwrap_or_else(|| untargeted_launch_tab(prefs))
+}
+
 pub(crate) fn startup_folder(prefs: &crate::settings::Settings) -> Option<PathBuf> {
     if prefs.startup != crate::settings::StartupPref::NewTab
         || prefs.new_tab_opens != crate::settings::NewTabOpens::Folder
@@ -1653,7 +1661,9 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         Some(file) => (format!("{SELECT_PREFIX}{file}"), true),
         None => (msg, false),
     };
-    let (loc, select) = if msg.trim().is_empty() {
+    let (loc, select) = if msg.trim() == WIN_E_ARG {
+        (win_e_target(cx.global::<crate::settings::Settings>()), None)
+    } else if msg.trim().is_empty() {
         (untargeted_launch_tab(cx.global::<crate::settings::Settings>()), None)
     } else {
         parse_launch(&msg)
@@ -1866,9 +1876,13 @@ impl Workspace {
             cx.spawn_in(window, async move |this, cx| {
                 use futures::StreamExt;
                 while let Some(msg) = rx.next().await {
-                    let (loc, select) = parse_launch(&msg);
                     let ok = this
                         .update_in(cx, |ws, window, cx| {
+                            let (loc, select) = if msg.trim() == WIN_E_ARG {
+                                (win_e_target(cx.global::<crate::settings::Settings>()), None)
+                            } else {
+                                parse_launch(&msg)
+                            };
                             ws.open_tab_selecting(loc, select, window, cx);
                             window.activate_window();
                         })
@@ -11413,6 +11427,7 @@ mod launch_tests {
         let expected = rf_core::Location::this_pc();
         assert_eq!(super::parse_location(&settings.startup_pages[0]), Some(expected.clone()));
         assert_eq!(super::untargeted_launch_tab(&settings), expected);
+        assert_eq!(super::win_e_target(&settings), expected);
         assert_eq!(parse_launch("shell:MyComputerFolder").0, expected);
     }
 
@@ -11438,16 +11453,17 @@ mod launch_tests {
     }
 
     #[test]
-    fn win_e_reopening_from_background_keeps_the_saved_session_and_opens_this_pc() {
+    fn win_e_reopening_from_background_keeps_the_saved_session_and_opens_home() {
         use super::{WIN_E_ARG, WIN_E_PLACE, WindowStart, launch_window_start};
         use crate::settings::{Settings, StartupPref};
 
         let (target, select) = parse_launch(WIN_E_ARG);
-        assert_eq!(target, Location::from_shell_name(WIN_E_PLACE).unwrap());
+        assert_eq!(target, Location::Home);
         assert_eq!(select, None);
         let mut prefs = Settings::default();
         prefs.run_in_background = true;
         prefs.session_tabs.push(r"C:\Saved".into());
+        assert_eq!(super::win_e_target(&prefs), Location::Home);
         assert_eq!(launch_window_start(WIN_E_ARG, false, target.clone(), &prefs), WindowStart::RestoreAndAdd(target.clone()));
         assert_eq!(launch_window_start(WIN_E_ARG, true, target.clone(), &prefs), WindowStart::At(target.clone()));
         assert_eq!(launch_window_start(WIN_E_PLACE, false, target.clone(), &prefs), WindowStart::At(target.clone()));
@@ -11521,6 +11537,7 @@ mod launch_tests {
         prefs.new_tab_opens = NewTabOpens::Folder;
         prefs.new_tab_folder = dir.to_string_lossy().into_owned();
         assert_eq!(startup_folder(&prefs), Some(dir.clone()));
+        assert_eq!(super::win_e_target(&prefs), Location::Path(dir.clone()));
 
         let home_clsid = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
         assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
