@@ -303,20 +303,7 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
 
 // ---------------------------------------------------------------- the real actions
 
-/// How long after a tap of the Windows key the window in front is looked at (Windows' Start needs a moment to come up).
-const AFTER_TAP_MS: u64 = 700;
-
-/// Whether a window's description (`rf_win::window::describe`: handle, program, class, title) is Windows' own Start menu or its
-/// search, which is what a tap of the Windows key opens when nothing holds it shut. Pure.
-pub fn is_windows_start(described: &str) -> bool {
-    let d = described.to_ascii_lowercase();
-    d.contains("startmenuexperiencehost.exe") || d.contains("searchhost.exe")
-}
-
-// Match the foreground executable, not a title or a Windows search session.
-fn native_start_host(program: Option<&std::path::Path>) -> bool {
-    program.and_then(|path| path.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
-}
+use rf_win::window::native_start_host;
 
 fn handoff_target(origin: isize, origin_is_start: bool, next: isize) -> bool {
     next != 0 && (origin == 0 || origin_is_start || next == origin)
@@ -327,72 +314,72 @@ struct GpuiActions<'a> {
     shared: Arc<Shared>,
 }
 
-impl Actions for GpuiActions<'_> {
-    fn start_handoff(&mut self) {
-        // Native Start can retain focus despite a dock activation request.
-        // Dismiss it first and verify focus returned before opening our panel.
+impl GpuiActions<'_> {
+    fn watch_start(&mut self, origin: isize) {
+        let Some(stamp) = rf_win::window::last_input_stamp() else { return };
         let shared = self.shared.clone();
         let task = self.cx.spawn(async move |cx| {
-            let origin = rf_win::window::foreground();
-            let origin_is_start = native_start_host(rf_win::dock::launch::program_of_window(origin).as_deref());
-            for delay in [40, 60, 100, 150, 200, 250] {
+            let unchanged = || shared.win_on() && rf_win::window::last_input_stamp() == Some(stamp);
+            let mut last = 0;
+            for delay in [80, 120, 200, 300] {
                 cx.background_executor().timer(std::time::Duration::from_millis(delay)).await;
-                if !shared.win_on() {
+                if !unchanged() {
                     return;
                 }
                 let front = rf_win::window::foreground();
-                if front == 0 {
+                if front == 0 || front == last {
                     continue;
                 }
-                if native_start_host(rf_win::dock::launch::program_of_window(front).as_deref()) {
-                    if !rf_win::window::dismiss_native_start(front) {
-                        log::warn!("start handoff: native dismissal request failed or focus changed");
-                        return;
-                    }
-                    for wait in [30, 50, 90, 150, 200] {
-                        cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
-                        let next = rf_win::window::foreground();
-                        if next == 0 || next == front {
-                            continue;
-                        }
-                        if !shared.win_on() || !handoff_target(origin, origin_is_start, next)
-                            || native_start_host(rf_win::dock::launch::program_of_window(next).as_deref()) {
-                            log::warn!("start handoff: unexpected focus after dismissal or shortcut disabled");
-                            return;
-                        }
-                        let opened = cx.update(|cx| rf_win::window::foreground() == next && crate::dock::toggle_start(cx));
-                        log::warn!("start handoff: native focus released, dock toggle accepted={opened}");
-                        return;
-                    }
-                    log::warn!("start handoff: native Start retained focus");
+                last = front;
+                if !native_start_host(rf_win::dock::launch::program_of_window(front).as_deref()) {
+                    continue;
+                }
+                if !unchanged() || !rf_win::window::dismiss_native_start(front) {
                     return;
                 }
-                if origin != 0 && front != origin {
-                    log::warn!("start handoff: another window took focus");
+                for wait in [40, 80, 160, 240] {
+                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                    if !unchanged() {
+                        return;
+                    }
+                    let next = rf_win::window::foreground();
+                    if next == 0 || next == front {
+                        continue;
+                    }
+                    if !handoff_target(origin, origin == front, next)
+                        || native_start_host(rf_win::dock::launch::program_of_window(next).as_deref()) {
+                        return;
+                    }
+                    cx.update(|cx| {
+                        if unchanged() && rf_win::window::foreground() == next && !crate::dock::start_pending_or_open(cx) {
+                            let accepted = crate::dock::toggle_start(cx);
+                            log::warn!("start handoff: native panel dismissed, dock accepted={accepted}");
+                        }
+                    });
                     return;
                 }
+                log::warn!("start handoff: native panel retained focus");
+                return;
             }
-            log::warn!("start handoff: native Start was not detected");
         });
         self.cx.global_mut::<KeysHost>().handoff = Some(task);
     }
+}
+
+impl Actions for GpuiActions<'_> {
+    fn start_handoff(&mut self) {
+        self.watch_start(rf_win::window::foreground());
+    }
 
     fn toggle_start(&mut self) -> bool {
+        let origin = rf_win::window::foreground();
+        let opening = !crate::dock::start_pending_or_open(self.cx);
         let done = crate::dock::toggle_start(self.cx);
-        // Whether the mask key kept Windows' own Start shut cannot be seen from the hook: only from what is in front a moment later
-        // (`rf_win::winkey::mask`: "whether that holds on this Windows build is the first thing the live test looks at"). One line
-        // for each tap that was taken; another window's title is written only when it is Windows' Start.
-        self.cx
-            .spawn(async move |cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(AFTER_TAP_MS)).await;
-                let front = rf_win::window::describe(rf_win::window::foreground());
-                if is_windows_start(&front) {
-                    log::warn!("start: Windows' own Start is in front {AFTER_TAP_MS} ms after the tap ({front}): the mask key did not keep it shut");
-                } else {
-                    log::info!("start: Windows' own Start is not in front {AFTER_TAP_MS} ms after the tap");
-                }
-            })
-            .detach();
+        // An accepted mask does not guarantee that Windows stayed closed.
+        // Never retry a close or the deliberate Windows fallback.
+        if opening && done {
+            self.watch_start(origin);
+        }
         done
     }
 
@@ -754,7 +741,8 @@ mod win_e_tests {
     fn only_the_native_start_host_can_trigger_a_handoff() {
         use std::path::Path;
         assert!(super::native_start_host(Some(Path::new("Windows/STARTMENUEXPERIENCEHOST.EXE"))));
-        for other in ["cmd.exe", "SearchHost.exe", "StartMenuExperienceHost.exe/app.exe"] {
+        assert!(super::native_start_host(Some(Path::new("Windows/SearchHost.exe"))));
+        for other in ["cmd.exe", "FakeSearchHost.exe", "StartMenuExperienceHost.exe/app.exe"] {
             assert!(!super::native_start_host(Some(Path::new(other))));
         }
         assert!(!super::native_start_host(None));
@@ -776,7 +764,7 @@ mod win_e_tests {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring in the toolkit's own `test` attribute, which replaces the standard one)
-    use super::{Actions, Settings, combos_wanted, handle, is_windows_start, log_only_from, ready_line, wanted, windows_switcher_takes_full_screen};
+    use super::{Actions, Settings, combos_wanted, handle, log_only_from, ready_line, wanted, windows_switcher_takes_full_screen};
     use rf_win::shellhost::input_panel::View;
     use rf_win::switcher::chord::{Effect, Scope};
     use rf_win::winkey::fakes::FakeCanary;
@@ -935,15 +923,6 @@ mod tests {
         assert!(!log_only_from(Some("true")));
         assert!(!log_only_from(Some("")));
         assert!(!log_only_from(None));
-    }
-
-    #[test]
-    fn windows_own_start_is_told_from_any_other_window_in_front() {
-        assert!(is_windows_start("0x1a2b StartMenuExperienceHost.exe[4120] Windows.UI.Core.CoreWindow 'Başlat'"));
-        assert!(is_windows_start("0x77 SearchHost.exe[991] Windows.UI.Core.CoreWindow 'Ara'"));
-        assert!(!is_windows_start("0x5 rustyfiles.exe[10] Zed::Window ''"));
-        assert!(!is_windows_start("0x9 chrome.exe[7] Chrome_WidgetWin_1 'start menu experience host - Google'"), "a title does not make it Start");
-        assert!(!is_windows_start("none"));
     }
 
     #[test]
