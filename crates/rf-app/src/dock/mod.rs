@@ -83,6 +83,7 @@ pub(crate) mod own_pins;
 pub(crate) mod parts;
 pub(crate) mod parts_status;
 mod panel;
+pub(crate) use panel::start_pending_or_open;
 pub(crate) mod panel_parts;
 mod plan;
 mod popup_win;

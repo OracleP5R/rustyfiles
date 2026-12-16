@@ -439,14 +439,26 @@ pub fn screen_color(hwnd: isize, x: i32, y0: i32, y1: i32) -> Option<[u8; 3]> {
     }
 }
 
+/// Timestamp only: a later user action cancels pending Start recovery.
+pub fn last_input_stamp() -> Option<u32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
+pub fn native_start_host(program: Option<&std::path::Path>) -> bool {
+    program.and_then(|path| path.file_name()).is_some_and(|name| {
+        name.eq_ignore_ascii_case("StartMenuExperienceHost.exe") || name.eq_ignore_ascii_case("SearchHost.exe")
+    })
+}
+
 /// Request dismissal only from the verified native Start HWND. Unlike global
 /// keyboard injection, a focus change cannot redirect Escape to a console.
 pub fn dismiss_native_start(front: isize) -> bool {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
-    if front == 0 || !crate::dock::launch::program_of_window(front).as_deref()
-        .and_then(|path| path.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
+    if front == 0 || !native_start_host(crate::dock::launch::program_of_window(front).as_deref())
         || foreground() != front {
         return false;
     }

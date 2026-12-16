@@ -360,6 +360,10 @@ pub fn is_open(cx: &App) -> bool {
     panel(cx).is_some_and(|p| p.open.is_some() || p.after.is_some())
 }
 
+pub(crate) fn start_pending_or_open(cx: &App) -> bool {
+    panel(cx).is_some_and(|p| p.open == Some(PanelId::START) || p.after == Some(PanelId::START)) || more::is_making(PanelId::START)
+}
+
 /// Whether `hwnd` is one of the dock's panel windows.
 pub(super) fn is_panel_window(hwnd: isize, cx: &App) -> bool {
     hwnd != 0 && panel(cx).is_some_and(|p| p.slots.iter().any(|s| s.hwnd == hwnd))
