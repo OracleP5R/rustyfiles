@@ -213,3 +213,21 @@ the two summaries separately (Ctrl+C in the result box). Compare counts only
 when both foreground groups have samples. Classification samples at 100 ms,
 so fast transitions are approximate. The probe does not identify keys, redirect
 shortcuts, write files or elevate the dock. Hook ordering can also affect counts.
+
+### 1.3.23 — temporary administrator shortcut trial
+
+With Start and the switcher enabled in the dock, left-click red to begin the
+normal ten-minute trace. Middle-click green, verify the executable in the UAC
+prompt, and confirm the separate five-minute trial. Yellow means waiting or
+unavailable (hover for status); blue indicates a connected helper, not proof
+that Windows accepted a shortcut. The timer includes consent time. Middle-click
+blue to return to ordinary logging, or left-click to stop both. Right-click
+exports the current/last trace. Nothing is registered at login.
+
+Compare the first Win tap, Win+S, Win+E and held Alt+Tab over an empty elevated
+console and Task Manager before and during blue. Pause after changing focus;
+the helper samples the foreground before enabling shortcuts. Check Notepad as
+a control and repeat after stopping. Look for `RFSTART source=admin-trial`
+before the dispatch stage. The app and all UI stay in the ordinary dock; the
+helper uses the existing shortcut layer and sends fixed actions, not key data.
+It exits on loss of the dock heartbeat. Do not permanently elevate the app.

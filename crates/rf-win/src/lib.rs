@@ -154,6 +154,7 @@ pub mod weather;
 // the weather from Windows' location service instead of a typed city (see the module)
 pub mod weather_location;
 pub mod start_trace;
+pub mod shortcut_trial;
 pub mod window;
 pub mod winkey;
 pub mod volume;
