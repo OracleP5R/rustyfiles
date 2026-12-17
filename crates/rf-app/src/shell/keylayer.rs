@@ -311,6 +311,7 @@ fn search_wanted(dock_owns_win: bool, replacement_shell: bool, opted_in: bool) -
 }
 
 struct GpuiActions<'a> {
+    trial: bool,
     cx: &'a mut App,
     shared: Arc<Shared>,
 }
@@ -391,15 +392,20 @@ impl Actions for GpuiActions<'_> {
 
     fn open_switcher(&mut self, scope: Scope, backwards: bool, seq: u16) -> bool {
         let shared = self.shared.clone();
+        let trial = self.trial;
         let req = OpenRequest {
             scope,
             backwards,
             hooked: true,
             // (however the switcher closes, the chord of this opening is over: without this it would go on swallowing Tab, the arrows,
             // Enter and Escape for a switcher that is gone)
-            on_closed: Some(Rc::new(move |_how: Closing, _cx: &mut App| shared.chord_closed(seq))),
+            on_closed: Some(Rc::new(move |_how: Closing, _cx: &mut App| {
+                if trial { rf_win::shortcut_trial::switcher_closed(seq); } else { shared.chord_closed(seq); }
+            })),
         };
-        switcher::open(req, self.cx)
+        let opened = switcher::open(req, self.cx);
+        if trial && !opened { rf_win::shortcut_trial::switcher_closed(seq); }
+        opened
     }
 
     fn open_files_window(&mut self) {
@@ -554,15 +560,27 @@ impl Drop for StartDiagnostic {
 }
 
 fn controls(host: &mut KeysHost) {
+    use rf_win::tray::TraceAction;
+    use rf_win::shortcut_trial::{self, State};
     let expired = host.diagnostic.as_ref().is_some_and(|d| d.since.elapsed() >= Duration::from_secs(600));
-    let action = if expired { Some(false) } else { rf_win::tray::diagnostic_action() };
+    let action = if expired { Some(TraceAction::Toggle) } else { rf_win::tray::diagnostic_action() };
     match action {
-        Some(true) => {
+        Some(TraceAction::Trial) => {
+            if host.diagnostic.is_none() || host.log_only {
+                rf_win::tray::notify("RustyFiles", "Enable the green Start trace first. Trial unavailable in log-only mode.");
+            } else if matches!(shortcut_trial::state(), State::Active | State::Waiting) {
+                shortcut_trial::stop();
+            } else if let Some(shared) = host.service.shared() {
+                shortcut_trial::start(shared, host.deliver.clone());
+            }
+        }
+        Some(TraceAction::Export) => {
             let result = if export_trace().is_ok() { "Report saved to Desktop" } else { "Cannot export. Start a trace first and check Desktop access." };
             rf_win::tray::notify("RustyFiles Start", result);
         }
-        Some(false) => {
+        Some(TraceAction::Toggle) => {
             if host.diagnostic.is_some() {
+                shortcut_trial::stop();
                 if let Some(shared) = host.service.shared() { shared.start_trace.enable(false); }
                 rf_win::start_trace::record(format_args!("RFSTART stop expired={expired}"));
                 host.diagnostic = None;
@@ -579,6 +597,12 @@ fn controls(host: &mut KeysHost) {
         }
         None => {}
     }
+    let trial = shortcut_trial::state();
+    if trial != host.trial {
+        host.trial = trial;
+        rf_win::start_trace::record(format_args!("RFSTART trial={trial:?}"));
+        rf_win::tray::diagnostic_icon(Some(host.diagnostic.is_some()));
+    }
 }
 
 fn trace_focus(stage: &str, target: isize) {
@@ -590,6 +614,8 @@ fn trace_focus(stage: &str, target: isize) {
 }
 
 struct KeysHost {
+    deliver: Deliver,
+    trial: rf_win::shortcut_trial::State,
     diagnostic: Option<StartDiagnostic>,
     service: KeyService<LowLevelHook>,
     log_only: bool,
@@ -759,7 +785,7 @@ fn stop_because(cx: &mut App, why: &str) {
         return;
     }
     let mut host = cx.remove_global::<KeysHost>();
-    if ROLE.get() == Some(&Role::Dock) { rf_win::tray::diagnostic_icon(None); }
+    if ROLE.get() == Some(&Role::Dock) { rf_win::shortcut_trial::stop(); rf_win::tray::diagnostic_icon(None); }
     host.service.stop_because(why);
 }
 
@@ -768,14 +794,13 @@ fn start(cx: &mut App) {
     if log_only {
         log::info!("keys: log-only mode ({ENV_LOG_ONLY}): decisions are logged, no key is swallowed or sent, nothing is opened");
     }
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<Posted>();
-    let deliver: Deliver = Arc::new(move |p| {
-        let _ = tx.unbounded_send(p);
-    });
-    let service = KeyService::system(deliver, log_only);
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Posted, bool)>();
+    let trial_tx = tx.clone();
+    let deliver: Deliver = Arc::new(move |p| { let _ = trial_tx.unbounded_send((p, true)); });
+    let service = KeyService::system(Arc::new(move |p| { let _ = tx.unbounded_send((p, false)); }), log_only);
     let posts = cx.spawn(async move |cx| {
-        while let Some(p) = rx.next().await {
-            cx.update(|cx| on_posted(p, cx));
+        while let Some((p, trial)) = rx.next().await {
+            cx.update(|cx| on_posted(p, trial, cx));
         }
     });
     let beat = cx.spawn(async move |cx| {
@@ -787,7 +812,7 @@ fn start(cx: &mut App) {
         }
     });
     if ROLE.get() == Some(&Role::Dock) { rf_win::tray::diagnostic_icon(Some(false)); }
-    cx.set_global(KeysHost { diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
+    cx.set_global(KeysHost { deliver, trial: rf_win::shortcut_trial::State::Off, diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
 }
 
 /// One beat: proves this thread is alive to the hook and lets the service look at the hook. False when the layer is gone.
@@ -831,7 +856,11 @@ fn beat_once(cx: &mut App) -> bool {
     true
 }
 
-fn on_posted(p: Posted, cx: &mut App) {
+fn on_posted(p: Posted, trial: bool, cx: &mut App) {
+    if trial {
+        if p != Posted::Lost && rf_win::shortcut_trial::state() != rf_win::shortcut_trial::State::Active { return; }
+        rf_win::start_trace::record(format_args!("RFSTART source=admin-trial"));
+    }
     let Some((log_only, shared)) = cx.try_global::<KeysHost>().and_then(|h| h.service.shared().map(|s| (h.log_only, s))) else { return };
     if cx.global::<KeysHost>().diagnostic.is_some() {
         let stage = match p {
@@ -850,7 +879,7 @@ fn on_posted(p: Posted, cx: &mut App) {
     }
     // A newer command supersedes any pending handoff.
     cx.global_mut::<KeysHost>().handoff = None;
-    let mut actions = GpuiActions { cx, shared: shared.clone() };
+    let mut actions = GpuiActions { cx, trial, shared: shared.clone() };
     handle(p, log_only, &shared, &mut actions);
 }
 

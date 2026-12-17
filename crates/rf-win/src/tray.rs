@@ -78,10 +78,12 @@ const WM_TRACE: u32 = WM_APP + 23;
 thread_local! {
     static TRACE: Cell<Option<bool>> = const { Cell::new(None) };
 }
-static ACTIONS: Mutex<VecDeque<bool>> = Mutex::new(VecDeque::new());
+pub(crate) fn trial_target() -> isize { tray().hwnd }
 
-/// Some(true) is export, Some(false) is toggle.
-pub fn diagnostic_action() -> Option<bool> {
+pub enum TraceAction { Toggle, Export, Trial }
+static ACTIONS: Mutex<VecDeque<TraceAction>> = Mutex::new(VecDeque::new());
+
+pub fn diagnostic_action() -> Option<TraceAction> {
     ACTIONS.lock().pop_front()
 }
 
@@ -105,13 +107,18 @@ fn paint_trace(hwnd: HWND, state: Option<bool>) {
     dib[8] = 32;
     dib[12] = 1;
     dib[14] = 32;
-    for pixel in dib[40..1064].chunks_exact_mut(4) {
-        pixel.copy_from_slice(if active { &[87, 211, 24, 255] } else { &[54, 52, 238, 255] });
-    }
+    use crate::shortcut_trial::State;
+    let (status, color) = match (active, crate::shortcut_trial::state()) {
+        (false, _) => ("OFF", [54, 52, 238, 255]),
+        (true, State::Active) => ("Admin trial", [255, 135, 36, 255]),
+        (true, State::Waiting) => ("Waiting for consent", [29, 201, 255, 255]),
+        (true, State::Failed) => ("Trial unavailable", [29, 201, 255, 255]),
+        (true, State::Off) => ("ON", [87, 211, 24, 255]),
+    };
+    for pixel in dib[40..1064].chunks_exact_mut(4) { pixel.copy_from_slice(&color); }
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRACE;
-    let status = if active { "ON" } else { "OFF" };
-    copy_into(&mut nid.szTip, &format!("RustyFiles Start trace {status} | Click: toggle | Right: export"));
+    copy_into(&mut nid.szTip, &format!("RustyFiles Start trace {status} | Left: toggle | Middle: trial | Right: export"));
     unsafe {
         let Ok(icon) = CreateIconFromResourceEx(&dib, true, 0x0003_0000, 16, 16, IMAGE_FLAGS(0)) else { return };
         nid.hIcon = icon;
@@ -395,12 +402,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        crate::shortcut_trial::MESSAGE => LRESULT(crate::shortcut_trial::receive(wp.0, lp.0 as u32)),
         WM_TRACE => {
-            use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
-            let button = lp.0 as u32;
-            if matches!(button, WM_LBUTTONUP | WM_RBUTTONUP) && TRACE.with(|s| s.get().is_some()) {
+            use windows::Win32::UI::WindowsAndMessaging::{WM_MBUTTONUP, WM_RBUTTONUP};
+            let action = match lp.0 as u32 {
+                WM_LBUTTONUP => TraceAction::Toggle,
+                WM_RBUTTONUP => TraceAction::Export,
+                WM_MBUTTONUP => TraceAction::Trial,
+                _ => return LRESULT(0),
+            };
+            if TRACE.with(|s| s.get().is_some()) {
                 let mut actions = ACTIONS.lock();
-                if actions.len() < 8 { actions.push_back(button == WM_RBUTTONUP); }
+                if actions.len() < 8 { actions.push_back(action); }
             }
             LRESULT(0)
         }
