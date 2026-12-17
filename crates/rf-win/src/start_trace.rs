@@ -10,6 +10,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, WINEVENT_OUTOFCONTEXT,
 };
 
+// Session-only, separate from the rotating application log and RUST_LOG.
+static OUTPUT: parking_lot::Mutex<Option<(std::fs::File, std::time::Instant)>> = parking_lot::Mutex::new(None);
+
+pub fn begin(path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    let file = std::fs::File::create(path)?;
+    *OUTPUT.lock() = Some((file, std::time::Instant::now()));
+    Ok(())
+}
+
+pub fn record(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Some((file, since)) = OUTPUT.lock().as_mut() {
+        let _ = writeln!(file, "+{}ms {args}", since.elapsed().as_millis());
+    }
+}
+
+pub fn finish() {
+    *OUTPUT.lock() = None;
+}
+
 const LIMIT: usize = 256;
 #[derive(Default)]
 struct Pending {
@@ -122,7 +143,7 @@ impl Redirect {
     pub fn request(&self) -> Option<u32> {
         use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow};
         if !self.origin.current() || crate::single_instance::elevation_of(Some(self.origin.1)) != Some(true) {
-            log::warn!("RFSTART redirect skipped: no verified elevated origin");
+            record(format_args!("RFSTART redirect skipped: no verified elevated origin"));
             return None;
         }
         let hwnd = HWND(self.origin.0 as *mut _);
@@ -130,11 +151,11 @@ impl Redirect {
         if stamp.wrapping_sub(self.tick) as i32 > 0 || self.origin.shown() != Some(true) || unsafe { IsIconic(hwnd) }.as_bool()
             || self.search.shown() != Some(true) || self.start.shown() != Some(true)
             || crate::window::foreground() != self.search.0 || crate::window::last_input_stamp() != Some(stamp) {
-            log::warn!("RFSTART redirect skipped: input, focus or visibility changed");
+            record(format_args!("RFSTART redirect skipped: input, focus or visibility changed"));
             return None;
         }
         let accepted = unsafe { SetForegroundWindow(hwnd) }.as_bool();
-        log::warn!("RFSTART redirect focus request accepted={accepted}");
+        record(format_args!("RFSTART redirect focus request accepted={accepted}"));
         accepted.then_some(stamp)
     }
 
@@ -163,7 +184,7 @@ impl LauncherTrace {
         ] {
             let h = unsafe { SetWinEventHook(first, last, None, Some(event), 0, 0, WINEVENT_OUTOFCONTEXT) };
             let active = !h.is_invalid();
-            log::warn!("RFSTART observer={label} active={active}");
+            record(format_args!("RFSTART observer={label} active={active}"));
             if active { hooks.push(h); }
         }
         Self { sequence: Sequence::default(), hooks, windows: Vec::new(), start_tick }
@@ -173,14 +194,14 @@ impl LauncherTrace {
     /// drain time, not necessarily at event time. Ignore recycled handles.
     pub fn report(&mut self, dock_start: Option<isize>) -> Option<Redirect> {
         let pending = PENDING.with(|cell| cell.take());
-        if pending.dropped != 0 { self.sequence = Sequence::default(); log::warn!("RFSTART dropped={}", pending.dropped); }
+        if pending.dropped != 0 { self.sequence = Sequence::default(); record(format_args!("RFSTART dropped={}", pending.dropped)); }
         for (tick, kind, raw, pid) in pending.events {
             let hwnd = HWND(raw as *mut _);
             let mut now = 0;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut now)) };
             let ms = tick.wrapping_sub(self.start_tick);
             if pid == 0 || pid != now {
-                if kind == EVENT_SYSTEM_FOREGROUND { self.sequence = Sequence::default(); log::warn!("RFSTART ms={ms} event=foreground host=gone"); }
+                if kind == EVENT_SYSTEM_FOREGROUND { self.sequence = Sequence::default(); record(format_args!("RFSTART ms={ms} event=foreground host=gone")); }
                 continue;
             }
             let host = if dock_start == Some(raw) {
@@ -188,6 +209,16 @@ impl LauncherTrace {
             } else {
                 crate::tasklist::exe_of(pid).as_deref().and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(category).unwrap_or("unknown")
             };
+            if kind == EVENT_SYSTEM_FOREGROUND {
+                let app = crate::tasklist::exe_of(pid).as_deref().and_then(|p| p.file_name()).and_then(|s| s.to_str())
+                    .and_then(|exe| ["brave.exe", "cmd.exe", "notepad.exe", "powershell.exe", "pwsh.exe", "taskmgr.exe", "WindowsTerminal.exe", "conhost.exe"]
+                        .into_iter().find(|name| name.eq_ignore_ascii_case(exe))).unwrap_or(host);
+                let elevated = crate::single_instance::elevation_of(Some(pid));
+                let mut buf = [0u16; 128];
+                let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+                let class = class_group(&String::from_utf16_lossy(&buf[..n]));
+                record(format_args!("RFSTART ms={ms} transition={app} class={class} elevated={elevated:?}"));
+            }
             let action = match kind {
                 EVENT_SYSTEM_FOREGROUND => "foreground",
                 _ if matches!(host, "other" | "unknown") => continue,
@@ -199,7 +230,7 @@ impl LauncherTrace {
             };
             if matches!(host, "other" | "unknown") {
                 self.sequence.observe(tick, kind, Surface(raw, pid), host, false);
-                log::warn!("RFSTART ms={ms} event={action} host={host}");
+                record(format_args!("RFSTART ms={ms} event={action} host={host}"));
                 continue;
             }
             let token = match self.windows.iter().position(|&pair| pair == (raw, pid)) {
@@ -217,7 +248,7 @@ impl LauncherTrace {
             let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
             let focused = crate::window::foreground() == raw;
             let (width, height) = crate::window::rect_of(raw).map(|[l,t,r,b]| (r.saturating_sub(l), b.saturating_sub(t))).unwrap_or_default();
-            log::warn!("RFSTART ms={ms} event={action} host={host} surface={token} class={class} size={width}x{height} visible_now={visible} focused_now={focused}");
+            record(format_args!("RFSTART ms={ms} event={action} host={host} surface={token} class={class} size={width}x{height} visible_now={visible} focused_now={focused}"));
         }
         self.sequence.take(unsafe { windows::Win32::System::SystemInformation::GetTickCount() })
     }
@@ -233,6 +264,23 @@ impl Drop for LauncherTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_stops_writing_and_restarts_cleanly() {
+        let path = std::env::temp_dir().join(format!("rf-trace-test-{}.log", std::process::id()));
+        begin(&path).unwrap();
+        record(format_args!("first"));
+        finish();
+        record(format_args!("inactive"));
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert!(first.contains("first") && !first.contains("inactive"));
+        begin(&path).unwrap();
+        record(format_args!("second"));
+        finish();
+        let second = std::fs::read_to_string(&path).unwrap();
+        assert!(second.contains("second") && !second.contains("first"));
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn combined_activation_only_once_and_never_search_alone() {

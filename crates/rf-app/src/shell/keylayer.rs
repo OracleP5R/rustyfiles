@@ -486,7 +486,7 @@ impl Actions for GpuiActions<'_> {
 
     fn log(&mut self, line: &str) {
         if self.cx.global::<KeysHost>().diagnostic.is_some() && (line.starts_with("start:") || line.starts_with("win+s:")) {
-            log::warn!("RFSTART {line}");
+            rf_win::start_trace::record(format_args!("RFSTART {line}"));
         }
         log::info!("{line}");
     }
@@ -517,27 +517,68 @@ pub(crate) fn toggle_show_desktop() {
     }
 }
 
-// A freshly created marker arms a short local session. No new timer or hook.
 struct StartDiagnostic {
-    redirect: bool,
-    launcher: Option<rf_win::start_trace::LauncherTrace>,
+    launcher: rf_win::start_trace::LauncherTrace,
     since: std::time::Instant,
     beats: u32,
 }
 
+fn diagnostic_path() -> Option<std::path::PathBuf> {
+    Some(crate::settings::app_dir()?.join("diagnostics").join(format!("start-{}.log", env!("CARGO_PKG_VERSION"))))
+}
+
+fn export_trace() -> std::io::Result<()> {
+    use std::io::Write;
+    let src = diagnostic_path().ok_or_else(|| std::io::Error::other("missing settings folder"))?;
+    let desktop = dirs::desktop_dir().ok_or_else(|| std::io::Error::other("missing Desktop"))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let data = std::fs::read(src)?;
+    let dst = desktop.join(format!("RustyFiles-Start-{}-{stamp}.txt", env!("CARGO_PKG_VERSION")));
+    std::fs::File::create_new(dst)?.write_all(&data)
+}
+
 impl StartDiagnostic {
-    fn armed() -> Option<Self> {
-        let marker = crate::settings::app_dir()?.join("start-diagnostic.enabled");
-        let age = marker.metadata().ok()?.modified().ok()?.elapsed().ok()?;
-        if age >= Duration::from_secs(900) {
-            return None;
+    fn begin() -> Option<Self> {
+        rf_win::start_trace::begin(&diagnostic_path()?).ok()?;
+        rf_win::start_trace::record(format_args!("RFSTART begin version={} role=Dock duration=600s redirect=true", env!("CARGO_PKG_VERSION")));
+        let launcher = rf_win::start_trace::LauncherTrace::install();
+        Some(Self { launcher, since: std::time::Instant::now(), beats: 0 })
+    }
+}
+
+impl Drop for StartDiagnostic {
+    fn drop(&mut self) {
+        rf_win::start_trace::record(format_args!("RFSTART end"));
+        rf_win::start_trace::finish();
+    }
+}
+
+fn controls(host: &mut KeysHost) {
+    let expired = host.diagnostic.as_ref().is_some_and(|d| d.since.elapsed() >= Duration::from_secs(600));
+    let action = if expired { Some(false) } else { rf_win::tray::diagnostic_action() };
+    match action {
+        Some(true) => {
+            let result = if export_trace().is_ok() { "Report saved to Desktop" } else { "Cannot export. Start a trace first and check Desktop access." };
+            rf_win::tray::notify("RustyFiles Start", result);
         }
-        let role = ROLE.get();
-        log::warn!("RFSTART begin version={} role={role:?} duration=300s", env!("CARGO_PKG_VERSION"));
-        let launcher = (role == Some(&Role::Dock)).then(rf_win::start_trace::LauncherTrace::install);
-        let redirect = std::fs::read_to_string(&marker).is_ok_and(|s| s.trim() == "redirect-1.3.20");
-        log::warn!("RFSTART redirect enabled={redirect}");
-        Some(Self { redirect, launcher, since: std::time::Instant::now(), beats: 0 })
+        Some(false) => {
+            if host.diagnostic.is_some() {
+                host.redirect_task = None;
+                if let Some(shared) = host.service.shared() { shared.start_trace.enable(false); }
+                rf_win::start_trace::record(format_args!("RFSTART stop expired={expired}"));
+                host.diagnostic = None;
+            } else {
+                host.diagnostic = StartDiagnostic::begin();
+                if host.diagnostic.is_none() {
+                    rf_win::tray::notify("RustyFiles Start", "Unable to create the diagnostic log");
+                } else if let Some(shared) = host.service.shared() {
+                    let _ = shared.start_trace.drain();
+                    shared.start_trace.enable(true);
+                }
+            }
+            rf_win::tray::diagnostic_icon(Some(host.diagnostic.is_some()));
+        }
+        None => {}
     }
 }
 
@@ -546,10 +587,11 @@ fn trace_focus(stage: &str, target: isize) {
     let kind = if front == 0 { "none" } else if front == target { "dock" }
         else if native_start_host(rf_win::dock::launch::program_of_window(front).as_deref()) { "native" } else { "other" };
     let elevated = rf_win::single_instance::foreground_elevated();
-    log::warn!("RFSTART stage={stage} front={kind} elevated={elevated:?}");
+    rf_win::start_trace::record(format_args!("RFSTART stage={stage} front={kind} elevated={elevated:?}"));
 }
 
 struct KeysHost {
+    redirect_task: Option<Task<()>>,
     diagnostic: Option<StartDiagnostic>,
     service: KeyService<LowLevelHook>,
     log_only: bool,
@@ -565,7 +607,7 @@ impl Global for KeysHost {}
 
 pub(crate) fn trace_logo(cx: &App) {
     if cx.try_global::<KeysHost>().is_some_and(|h| h.diagnostic.is_some()) {
-        log::warn!("RFSTART stage=dock-logo");
+        rf_win::start_trace::record(format_args!("RFSTART stage=dock-logo"));
     }
 }
 
@@ -719,6 +761,7 @@ fn stop_because(cx: &mut App, why: &str) {
         return;
     }
     let mut host = cx.remove_global::<KeysHost>();
+    if ROLE.get() == Some(&Role::Dock) { rf_win::tray::diagnostic_icon(None); }
     host.service.stop_because(why);
 }
 
@@ -745,7 +788,8 @@ fn start(cx: &mut App) {
             }
         }
     });
-    cx.set_global(KeysHost { diagnostic: StartDiagnostic::armed(), service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
+    if ROLE.get() == Some(&Role::Dock) { rf_win::tray::diagnostic_icon(Some(false)); }
+    cx.set_global(KeysHost { redirect_task: None, diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
 }
 
 /// One beat: proves this thread is alive to the hook and lets the service look at the hook. False when the layer is gone.
@@ -756,34 +800,31 @@ fn beat_once(cx: &mut App) -> bool {
     let fullscreen = windows_switcher_takes_full_screen(crate::dock::is_fullscreen(cx), super::live::current());
     let dock_start = cx.global::<KeysHost>().diagnostic.as_ref().and_then(|_| crate::dock::open_start_hwnd(cx));
     let host = cx.global_mut::<KeysHost>();
+    if ROLE.get() == Some(&Role::Dock) { controls(host); }
     let beat = host.service.heartbeat(fullscreen);
     let mut candidate = None;
     if let Some(session) = &mut host.diagnostic {
-        if let Some(observer) = &mut session.launcher {
-            let paired = observer.report(dock_start);
-            if session.redirect && !host.log_only && session.since.elapsed() < Duration::from_secs(299) {
-                candidate = paired;
-            }
+        if let Some(pair) = session.launcher.report(dock_start) {
+            let eligible = !host.log_only && host.service.shared().is_some_and(|s| s.win_on() && s.combos_on());
+            rf_win::start_trace::record(format_args!("RFSTART paired eligible={eligible}"));
+            if eligible { candidate = Some(pair); }
         }
-        let active = session.since.elapsed() < Duration::from_secs(300);
-        let periodic = session.beats % 20 == 0;
+        let periodic = session.beats % 2 == 0;
+        let cooldown = host.service.cooldown_ms();
         session.beats += 1;
         let installed = host.service.installed();
         if let Some(shared) = host.service.shared() {
-            shared.start_trace.enable(active);
+            shared.start_trace.enable(true);
             let counts = shared.start_trace.drain();
             if periodic || counts != [0; 8] || matches!(beat, Beat::Reinstalled(_)) {
                 let [down, up, stale, cleared, taken, forwarded, masked, refused] = counts;
                 let elevated = rf_win::single_instance::foreground_elevated();
+                let callbacks = shared.hook_events();
                 let role = ROLE.get();
-                log::warn!("RFSTART role={role:?} hook={installed} state={beat:?} elevated={elevated:?} win={} search={} shell={} log_only={} down={down} up={up} stale={stale} cleared={cleared} taken={taken} passed={forwarded} masked={masked} refused={refused}", shared.win_on(), shared.search_on(), shared.combos_on(), shared.log_only());
+                rf_win::start_trace::record(format_args!("RFSTART role={role:?} hook={installed} callbacks={callbacks} state={beat:?} cooldown_ms={cooldown} fullscreen={fullscreen} elevated={elevated:?} win={} search={} shell={} log_only={} down={down} up={up} stale={stale} cleared={cleared} taken={taken} passed={forwarded} masked={masked} refused={refused}", shared.win_on(), shared.search_on(), shared.combos_on(), shared.log_only()));
             }
         } else if periodic {
-            log::warn!("RFSTART hook={installed} state={beat:?} no shared layer");
-        }
-        if !active {
-            host.diagnostic = None;
-            log::warn!("RFSTART end");
+            rf_win::start_trace::record(format_args!("RFSTART hook={installed} state={beat:?} no shared layer"));
         }
     }
     if let Some(pair) = candidate && let Some(shared) = host.service.shared()
@@ -793,18 +834,18 @@ fn beat_once(cx: &mut App) -> bool {
             for delay in [40, 80, 120, 160, 200] {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
                 if !shared.win_on() || !shared.combos_on() || rf_win::window::last_input_stamp() != Some(stamp) {
-                    log::warn!("RFSTART redirect cancelled");
+                    rf_win::start_trace::record(format_args!("RFSTART redirect cancelled"));
                     return;
                 }
                 if pair.ready(stamp) {
                     let opened = cx.update(|cx| !crate::dock::start_pending_or_open(cx) && crate::dock::toggle_start(cx));
-                    log::warn!("RFSTART redirect native hidden, dock accepted={opened}");
+                    rf_win::start_trace::record(format_args!("RFSTART redirect native hidden, dock accepted={opened}"));
                     return;
                 }
             }
-            log::warn!("RFSTART redirect timeout: native dismissal or origin focus not confirmed");
+            rf_win::start_trace::record(format_args!("RFSTART redirect timeout: native dismissal or origin focus not confirmed"));
         });
-        cx.global_mut::<KeysHost>().handoff = Some(task);
+        cx.global_mut::<KeysHost>().redirect_task = Some(task);
     }
     if matches!(beat, Beat::GaveUp) {
         log::debug!("keys: the layer has given up");
@@ -827,6 +868,7 @@ fn on_posted(p: Posted, cx: &mut App) {
         }
     }
     // A newer command supersedes any pending handoff.
+    cx.global_mut::<KeysHost>().redirect_task = None;
     cx.global_mut::<KeysHost>().handoff = None;
     let mut actions = GpuiActions { cx, shared: shared.clone() };
     handle(p, log_only, &shared, &mut actions);
