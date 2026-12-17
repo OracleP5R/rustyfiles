@@ -409,6 +409,7 @@ fn pointer_probe(me: Entity<LeftIsland>, bounds: Bounds<Pixels>, window: &mut Wi
 /// What a click on the Start button does on `mon`'s dock: our Start panel opens or closes, or (ours switched off) Windows' Start,
 /// by the Windows key. The screen's bottom-left corner does the same (`corners.rs`).
 pub(super) fn press_start(mon: MonId, cx: &mut App) {
+    crate::shell::keylayer::trace_logo(cx);
     if own_start(cx) {
         super::panel::toggle_start_on(mon, cx);
     } else {
