@@ -179,3 +179,16 @@ shell mode, look for foreground Search plus the two core-window uncloaks within
 and wait for both native windows to hide before opening dock Start. New input
 cancels the attempt. This does not redirect elevated shortcuts like Win+S.
 Use an empty console prompt; wait until the intended panel has focus before typing.
+
+### 1.3.21 Start diagnostic tray control (supersedes marker instructions)
+
+With the dock keyboard service running, find the red square in the notification
+area or overflow. Left-click once to start a new ten-minute Start trace **and**
+the experimental redirect described above. Green means active. Click again to
+stop early. Right-click in either state for a timestamped Desktop snapshot;
+export before starting another session, which replaces the working file under
+`diagnostics/start-1.3.21.log` in the settings folder. No marker or reboot needed.
+The trace uses elapsed milliseconds, aggregate hook counts, recovery state,
+foreground categories (including Brave and test applications), elevation and
+launcher events, not text, titles or raw keys. Compare desktop → admin CMD →
+clicked desktop → Notepad → Brave, leaving a few seconds between tests.

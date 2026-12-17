@@ -47,6 +47,7 @@ pub struct Labels {
 }
 
 enum Cmd {
+    Trace(Option<bool>),
     Show(Labels),
     Hide,
     Notify { title: String, body: String },
@@ -70,6 +71,55 @@ const ICON_ID: u32 = 1;
 thread_local! {
     /// Thread-side state: whether the icon is shown on request (vs. only for a notification).
     static STATE: std::cell::RefCell<(Option<Labels>, bool)> = const { std::cell::RefCell::new((None, false)) };
+}
+
+// Separate legacy ID: one button-up per click, no duplicate NIN_SELECT.
+const WM_TRACE: u32 = WM_APP + 23;
+thread_local! {
+    static TRACE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+static ACTIONS: Mutex<VecDeque<bool>> = Mutex::new(VecDeque::new());
+
+/// Some(true) is export, Some(false) is toggle.
+pub fn diagnostic_action() -> Option<bool> {
+    ACTIONS.lock().pop_front()
+}
+
+pub fn diagnostic_icon(active: Option<bool>) {
+    post(Cmd::Trace(active));
+}
+
+fn paint_trace(hwnd: HWND, state: Option<bool>) {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, IMAGE_FLAGS};
+    let mut nid = base(hwnd);
+    nid.uID = 2;
+    TRACE.with(|s| s.set(state));
+    let Some(active) = state else {
+        unsafe { let _ = Shell_NotifyIconW(NIM_DELETE, &nid); }
+        return;
+    };
+    // BITMAPINFOHEADER, 16x16 BGRA pixels, then the 1-bit AND mask.
+    let mut dib = [0u8; 40 + 1024 + 64];
+    dib[0] = 40;
+    dib[4] = 16;
+    dib[8] = 32;
+    dib[12] = 1;
+    dib[14] = 32;
+    for pixel in dib[40..1064].chunks_exact_mut(4) {
+        pixel.copy_from_slice(if active { &[87, 211, 24, 255] } else { &[54, 52, 238, 255] });
+    }
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRACE;
+    let status = if active { "ON" } else { "OFF" };
+    copy_into(&mut nid.szTip, &format!("RustyFiles Start trace {status} | Click: toggle | Right: export"));
+    unsafe {
+        let Ok(icon) = CreateIconFromResourceEx(&dib, true, 0x0003_0000, 16, 16, IMAGE_FLAGS(0)) else { return };
+        nid.hIcon = icon;
+        if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+        let _ = DestroyIcon(icon);
+    }
 }
 
 fn tray() -> &'static Tray {
@@ -204,6 +254,7 @@ fn run_commands(hwnd: HWND) {
         let cmd = t.queue.lock().pop_front();
         let Some(cmd) = cmd else { break };
         match cmd {
+            Cmd::Trace(state) => paint_trace(hwnd, state),
             Cmd::Show(l) => {
                 let tip = l.tooltip.clone();
                 STATE.with(|s| s.borrow_mut().0 = Some(l));
@@ -344,6 +395,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_TRACE => {
+            use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
+            let button = lp.0 as u32;
+            if matches!(button, WM_LBUTTONUP | WM_RBUTTONUP) && TRACE.with(|s| s.get().is_some()) {
+                let mut actions = ACTIONS.lock();
+                if actions.len() < 8 { actions.push_back(button == WM_RBUTTONUP); }
+            }
+            LRESULT(0)
+        }
         WM_TRAY => {
             // NOTIFYICON_VERSION_4: the event is in LOWORD(lParam)
             match (lp.0 as u32) & 0xFFFF {
@@ -358,6 +418,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         m if m == taskbar_created && taskbar_created != 0 => {
+            if let Some(active) = TRACE.with(Cell::get) { paint_trace(hwnd, Some(active)); }
             // Explorer restarted: the icon is gone, add it back if it should be there
             STATE.with(|s| s.borrow_mut().1 = false);
             if let Some(l) = STATE.with(|s| s.borrow().0.clone()) {
