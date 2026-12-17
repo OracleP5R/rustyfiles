@@ -31,6 +31,49 @@ pub fn finish() {
     *OUTPUT.lock() = None;
 }
 
+/// Explicit one-shot mode. No normal shell startup, IPC, file writes or input
+/// suppression. The canary only increments a counter and forwards the event.
+pub fn privilege_probe() {
+    use crate::single_instance::{foreground_elevated, integrity_rid, notice};
+    use crate::switcher::hook::CanaryHook;
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDOK, MB_OKCANCEL, MB_ICONINFORMATION};
+    use windows::core::w;
+    let consent = unsafe {
+        MessageBoxW(None, w!("Count keyboard callbacks for 30 seconds? No key values are read. After OK, click an ordinary window, then an administrator window. Tap Ctrl three times in each. A summary will appear automatically."),
+            w!("RustyFiles - one-time delivery test"), MB_OKCANCEL | MB_ICONINFORMATION)
+    };
+    if consent != IDOK { return; }
+    let mut hook = CanaryHook::new();
+    if hook.start().is_err() {
+        notice("RustyFiles", "Could not start the callback counter.");
+        return;
+    }
+    let mut groups = [[0u64; 2]; 3];
+    let start = Instant::now();
+    let mut previous = hook.events();
+    let mut front = crate::window::foreground();
+    while start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+        let count = hook.events();
+        let now = crate::window::foreground();
+        let group = if front != now || now == 0 { 2 } else {
+            match foreground_elevated() { Some(false) => 0, Some(true) => 1, None => 2 }
+        };
+        groups[group][0] += 1;
+        groups[group][1] += count.saturating_sub(previous);
+        previous = count;
+        front = now;
+    }
+    hook.stop();
+    let mut report = format!("Probe elevated: {:?}   Integrity RID: {:?}\n\n", crate::single_instance::elevation_of(None), integrity_rid(None));
+    for (label, [samples, events]) in ["Ordinary", "Elevated", "Transition/unknown"].into_iter().zip(groups) {
+        report.push_str(&format!("{label}: {events} callbacks / {samples} samples\n"));
+    }
+    report.push_str("\nCounter stopped. Ctrl+C copies this summary.");
+    notice("RustyFiles - delivery results", &report);
+}
+
 const LIMIT: usize = 256;
 #[derive(Default)]
 struct Pending {
@@ -213,11 +256,12 @@ impl LauncherTrace {
                 let app = crate::tasklist::exe_of(pid).as_deref().and_then(|p| p.file_name()).and_then(|s| s.to_str())
                     .and_then(|exe| ["brave.exe", "cmd.exe", "notepad.exe", "powershell.exe", "pwsh.exe", "taskmgr.exe", "WindowsTerminal.exe", "conhost.exe"]
                         .into_iter().find(|name| name.eq_ignore_ascii_case(exe))).unwrap_or(host);
+                let rid = crate::single_instance::integrity_rid(Some(pid));
                 let elevated = crate::single_instance::elevation_of(Some(pid));
                 let mut buf = [0u16; 128];
                 let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
                 let class = class_group(&String::from_utf16_lossy(&buf[..n]));
-                record(format_args!("RFSTART ms={ms} transition={app} class={class} elevated={elevated:?}"));
+                record(format_args!("RFSTART ms={ms} transition={app} rid={rid:?} class={class} elevated={elevated:?}"));
             }
             let action = match kind {
                 EVENT_SYSTEM_FOREGROUND => "foreground",

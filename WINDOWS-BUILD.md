@@ -192,3 +192,24 @@ The trace uses elapsed milliseconds, aggregate hook counts, recovery state,
 foreground categories (including Brave and test applications), elevation and
 launcher events, not text, titles or raw keys. Compare desktop → admin CMD →
 clicked desktop → Notepad → Brave, leaving a few seconds between tests.
+
+### 1.3.22 — passive privilege comparison
+
+The tray toggle now logs only: **no experimental foreground request**. Export
+as before. The separate `--start-delivery-test` mode runs before shell startup.
+Use ordinary PowerShell, running the second line first, and the third only after
+closing the first results window. Approve UAC only for the expected executable.
+
+```powershell
+$exe = "$env:LOCALAPPDATA\rustyfiles\current\rustyfiles.exe"
+Start-Process $exe -ArgumentList '--start-delivery-test' -Wait
+Start-Process $exe -ArgumentList '--start-delivery-test' -Verb RunAs -Wait
+```
+
+Each run requires OK and stops counting after 30 seconds independently of the
+tray. Use the mouse to focus ordinary Notepad, wait a second, tap Ctrl three
+times, then click Administrator CMD, wait and repeat. Avoid other typing. Copy
+the two summaries separately (Ctrl+C in the result box). Compare counts only
+when both foreground groups have samples. Classification samples at 100 ms,
+so fast transitions are approximate. The probe does not identify keys, redirect
+shortcuts, write files or elevate the dock. Hook ordering can also affect counts.

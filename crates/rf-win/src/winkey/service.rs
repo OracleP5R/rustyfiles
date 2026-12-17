@@ -238,6 +238,10 @@ impl<F: KeyFeed> KeyService<F> {
         self.running.is_some()
     }
 
+    pub fn canary_count(&self) -> u64 {
+        self.canary.events()
+    }
+
     pub fn cooldown_ms(&self) -> u64 {
         self.gave_up_at.filter(|_| self.gave_up).map_or(0, |at| {
             GIVE_UP_COOLDOWN_MS.saturating_sub(self.clock.now_ms().saturating_sub(at))
