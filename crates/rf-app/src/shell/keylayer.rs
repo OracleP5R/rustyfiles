@@ -317,6 +317,29 @@ struct GpuiActions<'a> {
 }
 
 impl GpuiActions<'_> {
+    // The elevated window can reclaim focus just after the panel is shown.
+    // Retry once, after the shortcut has settled, only against the original
+    // foreground. Never reopen a closed panel or override subsequent input.
+    fn trial_focus(&mut self, origin: isize) {
+        let Some(stamp) = rf_win::window::last_input_stamp() else { return };
+        let task = self.cx.spawn(async move |cx| {
+            let mut requested = false;
+            for delay in [100, 160, 240] {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                if rf_win::shortcut_trial::state() != rf_win::shortcut_trial::State::Active
+                    || rf_win::window::last_input_stamp() != Some(stamp) { return; }
+                let Some(panel) = cx.update(|cx| crate::dock::open_start_hwnd(cx)) else { continue };
+                let front = rf_win::window::foreground();
+                trace_focus("trial-focus", panel);
+                if front == panel { continue; }
+                if requested || front == 0 || front != origin || rf_win::single_instance::foreground_elevated() != Some(true) { return; }
+                requested = rf_win::window::switch_to_start_panel(panel, origin);
+                trace_focus("trial-switch", panel);
+            }
+        });
+        self.cx.global_mut::<KeysHost>().handoff = Some(task);
+    }
+
     fn watch_start(&mut self) {
         let diagnostic = self.cx.global::<KeysHost>().diagnostic.is_some();
         let Some(stamp) = rf_win::window::last_input_stamp() else { return };
@@ -376,11 +399,12 @@ impl Actions for GpuiActions<'_> {
 
     fn toggle_start(&mut self) -> bool {
         let opening = !crate::dock::start_pending_or_open(self.cx);
+        let origin = rf_win::window::foreground();
         let done = crate::dock::toggle_start(self.cx);
         // An accepted mask does not guarantee that Windows stayed closed.
         // Never retry a close or the deliberate Windows fallback.
         if opening && done {
-            self.watch_start();
+            if self.trial { self.trial_focus(origin); } else { self.watch_start(); }
         }
         done
     }
@@ -467,7 +491,10 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn open_search(&mut self) -> bool {
-        crate::dock::open_search(self.cx)
+        let origin = rf_win::window::foreground();
+        let done = crate::dock::open_search(self.cx);
+        if self.trial && done && crate::dock::start_pending_or_open(self.cx) { self.trial_focus(origin); }
+        done
     }
 
     fn toggle_control_centre(&mut self) -> bool {

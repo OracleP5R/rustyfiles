@@ -148,6 +148,28 @@ pub fn runs_elevated_elsewhere(app: &str) -> bool {
     refused
 }
 
+// The trial runs the same executable, but is never a file-manager instance.
+// Scope the live sign to that process, not the trial as a whole: another
+// genuinely elevated file manager must still block the normal launch.
+fn trial_name(pid: u32) -> String {
+    format!("rustyfiles-shortcut-trial-{pid}")
+}
+
+pub(crate) fn announce_trial() -> Option<Presence> {
+    announce(&trial_name(std::process::id()))
+}
+
+#[cfg(test)]
+#[test]
+fn trial_sign_is_per_process_and_ends_with_guard() {
+    let pid = std::process::id();
+    let sign = announce_trial().unwrap();
+    assert!(is_announced(&trial_name(pid)));
+    assert_ne!(trial_name(pid), trial_name(pid + 1));
+    drop(sign);
+    assert!(!is_announced(&trial_name(pid)));
+}
+
 /// Another `rustyfiles.exe` of this very program, in this session, runs elevated while this process does not. A scan of the process
 /// list: asked only when the hand-over found nobody to talk to.
 pub fn elevated_copy_runs() -> bool {
@@ -268,7 +290,8 @@ fn same_program_runs_elevated() -> bool {
                 let mut s = u32::MAX;
                 let same_session = ProcessIdToSessionId(pid, &mut s).is_ok() && s == session;
                 let same_file = image_of(pid).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&me.to_string_lossy()));
-                found = same_session && same_file && elevation_of(Some(pid)).unwrap_or(true);
+                found = same_session && same_file && elevation_of(Some(pid)).unwrap_or(true)
+                    && !is_announced(&trial_name(pid));
             }
             more = Process32NextW(snap, &mut e).is_ok();
         }
