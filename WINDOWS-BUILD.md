@@ -162,3 +162,20 @@ to observer startup. `surface` is a session-local window number (0 if full);
 Class and host labels are allowlisted. No titles, paths, IDs or screen contents
 are written by the observer. A host label is evidence, not proof of a launcher's
 purpose. `gone` means the foreground window disappeared before sampling.
+
+### 1.3.20 experimental native Start handoff
+
+Use normal PowerShell just before signing out and back in:
+
+```powershell
+Set-Content -LiteralPath "$env:APPDATA\rustyfiles\start-diagnostic.enabled" -Encoding Ascii -Value 'redirect-1.3.20'
+```
+
+An empty marker still runs passive diagnostics. Only this exact version-specific
+value opts into the experiment during the five-minute diagnostic session. Clear
+the marker after startup; restart the dock without it to end early. In replacement
+shell mode, look for foreground Search plus the two core-window uncloaks within
+120 ms, verify a prior elevated foreground window, request focus back on it once,
+and wait for both native windows to hide before opening dock Start. New input
+cancels the attempt. This does not redirect elevated shortcuts like Win+S.
+Use an empty console prompt; wait until the intended panel has focus before typing.

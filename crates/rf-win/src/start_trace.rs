@@ -59,8 +59,94 @@ fn class_group(name: &str) -> &'static str {
     }
 }
 
+// Correlate the three events observed on Windows 11. Never act on a
+// Search-only activation, startup SHOW, or stale/recycled window handles.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Surface(isize, u32);
+impl Surface {
+    fn current(self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(HWND(self.0 as *mut _), Some(&mut pid)) };
+        pid != 0 && pid == self.1
+    }
+    fn shown(self) -> Option<bool> {
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+        if !self.current() { return None; }
+        let h = HWND(self.0 as *mut _);
+        if !unsafe { IsWindowVisible(h) }.as_bool() { return Some(false); }
+        let mut cloak = 0u32;
+        unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut _, 4) }.ok()?;
+        Some(cloak == 0)
+    }
+}
+
+#[derive(Default)]
+struct Sequence {
+    previous: Surface,
+    origin: Surface,
+    search: Surface,
+    start: Surface,
+    tick: u32,
+    paired: bool,
+}
+
+impl Sequence {
+    fn observe(&mut self, tick: u32, kind: u32, window: Surface, host: &str, core: bool) {
+        if kind == EVENT_SYSTEM_FOREGROUND {
+            let prior = self.previous;
+            *self = Self { previous: window, ..Default::default() };
+            if host == "search" && core {
+                self.origin = prior;
+                self.search = window;
+                self.tick = tick;
+            }
+        } else if matches!(kind, EVENT_OBJECT_CLOAKED | EVENT_OBJECT_HIDE) && (window == self.start || window == self.search) {
+            self.search = Surface::default();
+        } else if core && kind == EVENT_OBJECT_UNCLOAKED && self.search.0 != 0 && tick.wrapping_sub(self.tick) <= 120 {
+            if host == "start" { self.start = window; }
+            if window == self.search { self.paired = true; }
+        }
+    }
+
+    fn take(&mut self, now: u32) -> Option<Redirect> {
+        if self.search.0 == 0 || !self.paired || self.start.0 == 0 || now.wrapping_sub(self.tick) > 500 { return None; }
+        let search = std::mem::take(&mut self.search);
+        Some(Redirect { origin: self.origin, start: self.start, search, tick: self.tick })
+    }
+}
+
+pub struct Redirect { origin: Surface, start: Surface, search: Surface, tick: u32 }
+impl Redirect {
+    /// Called outside the GPUI borrow. Request focus normally; do not force
+    /// activation, hide system windows, synthesize input or retry a refusal.
+    pub fn request(&self) -> Option<u32> {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow};
+        if !self.origin.current() || crate::single_instance::elevation_of(Some(self.origin.1)) != Some(true) {
+            log::warn!("RFSTART redirect skipped: no verified elevated origin");
+            return None;
+        }
+        let hwnd = HWND(self.origin.0 as *mut _);
+        let stamp = crate::window::last_input_stamp()?;
+        if stamp.wrapping_sub(self.tick) as i32 > 0 || self.origin.shown() != Some(true) || unsafe { IsIconic(hwnd) }.as_bool()
+            || self.search.shown() != Some(true) || self.start.shown() != Some(true)
+            || crate::window::foreground() != self.search.0 || crate::window::last_input_stamp() != Some(stamp) {
+            log::warn!("RFSTART redirect skipped: input, focus or visibility changed");
+            return None;
+        }
+        let accepted = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+        log::warn!("RFSTART redirect focus request accepted={accepted}");
+        accepted.then_some(stamp)
+    }
+
+    pub fn ready(&self, stamp: u32) -> bool {
+        self.origin.current() && crate::window::foreground() == self.origin.0 && crate::window::last_input_stamp() == Some(stamp)
+            && self.start.shown() == Some(false) && self.search.shown() == Some(false)
+    }
+}
+
 /// Owned by the dock's short-lived diagnostic session on its UI thread.
 pub struct LauncherTrace {
+    sequence: Sequence,
     hooks: Vec<HWINEVENTHOOK>,
     windows: Vec<(isize, u32)>,
     start_tick: u32,
@@ -80,21 +166,21 @@ impl LauncherTrace {
             log::warn!("RFSTART observer={label} active={active}");
             if active { hooks.push(h); }
         }
-        Self { hooks, windows: Vec::new(), start_tick }
+        Self { sequence: Sequence::default(), hooks, windows: Vec::new(), start_tick }
     }
 
     /// Resolve the queued windows outside the callback. State is sampled at
     /// drain time, not necessarily at event time. Ignore recycled handles.
-    pub fn report(&mut self, dock_start: Option<isize>) {
+    pub fn report(&mut self, dock_start: Option<isize>) -> Option<Redirect> {
         let pending = PENDING.with(|cell| cell.take());
-        if pending.dropped != 0 { log::warn!("RFSTART dropped={}", pending.dropped); }
+        if pending.dropped != 0 { self.sequence = Sequence::default(); log::warn!("RFSTART dropped={}", pending.dropped); }
         for (tick, kind, raw, pid) in pending.events {
             let hwnd = HWND(raw as *mut _);
             let mut now = 0;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut now)) };
             let ms = tick.wrapping_sub(self.start_tick);
             if pid == 0 || pid != now {
-                if kind == EVENT_SYSTEM_FOREGROUND { log::warn!("RFSTART ms={ms} event=foreground host=gone"); }
+                if kind == EVENT_SYSTEM_FOREGROUND { self.sequence = Sequence::default(); log::warn!("RFSTART ms={ms} event=foreground host=gone"); }
                 continue;
             }
             let host = if dock_start == Some(raw) {
@@ -112,6 +198,7 @@ impl LauncherTrace {
                 _ => continue,
             };
             if matches!(host, "other" | "unknown") {
+                self.sequence.observe(tick, kind, Surface(raw, pid), host, false);
                 log::warn!("RFSTART ms={ms} event={action} host={host}");
                 continue;
             }
@@ -126,11 +213,13 @@ impl LauncherTrace {
             let mut buf = [0u16; 128];
             let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
             let class = class_group(&String::from_utf16_lossy(&buf[..n]));
+            self.sequence.observe(tick, kind, Surface(raw, pid), host, class == "core");
             let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
             let focused = crate::window::foreground() == raw;
             let (width, height) = crate::window::rect_of(raw).map(|[l,t,r,b]| (r.saturating_sub(l), b.saturating_sub(t))).unwrap_or_default();
             log::warn!("RFSTART ms={ms} event={action} host={host} surface={token} class={class} size={width}x{height} visible_now={visible} focused_now={focused}");
         }
+        self.sequence.take(unsafe { windows::Win32::System::SystemInformation::GetTickCount() })
     }
 }
 
@@ -143,6 +232,26 @@ impl Drop for LauncherTrace {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_activation_only_once_and_never_search_alone() {
+        let mut seq = Sequence::default();
+        let search = Surface(6, 1);
+        let start = Surface(1, 2);
+        seq.observe(100, EVENT_SYSTEM_FOREGROUND, search, "search", true);
+        seq.observe(131, EVENT_OBJECT_UNCLOAKED, search, "search", true);
+        assert!(seq.take(150).is_none());
+        seq.observe(135, EVENT_OBJECT_UNCLOAKED, start, "start", true);
+        assert!(seq.take(300).is_some());
+        assert!(seq.take(301).is_none());
+        seq.observe(400, EVENT_SYSTEM_FOREGROUND, search, "search", true);
+        seq.observe(430, EVENT_OBJECT_UNCLOAKED, start, "start", true);
+        seq.observe(450, EVENT_OBJECT_UNCLOAKED, search, "search", true);
+        seq.observe(500, EVENT_OBJECT_CLOAKED, start, "start", true);
+        assert!(seq.take(510).is_none());
+    }
+
     #[test]
     fn only_known_names_and_classes_get_labels() {
         assert_eq!(super::category("SEARCHHOST.EXE"), "search");

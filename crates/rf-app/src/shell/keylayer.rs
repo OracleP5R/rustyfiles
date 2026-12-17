@@ -519,6 +519,7 @@ pub(crate) fn toggle_show_desktop() {
 
 // A freshly created marker arms a short local session. No new timer or hook.
 struct StartDiagnostic {
+    redirect: bool,
     launcher: Option<rf_win::start_trace::LauncherTrace>,
     since: std::time::Instant,
     beats: u32,
@@ -534,7 +535,9 @@ impl StartDiagnostic {
         let role = ROLE.get();
         log::warn!("RFSTART begin version={} role={role:?} duration=300s", env!("CARGO_PKG_VERSION"));
         let launcher = (role == Some(&Role::Dock)).then(rf_win::start_trace::LauncherTrace::install);
-        Some(Self { launcher, since: std::time::Instant::now(), beats: 0 })
+        let redirect = std::fs::read_to_string(&marker).is_ok_and(|s| s.trim() == "redirect-1.3.20");
+        log::warn!("RFSTART redirect enabled={redirect}");
+        Some(Self { redirect, launcher, since: std::time::Instant::now(), beats: 0 })
     }
 }
 
@@ -754,8 +757,14 @@ fn beat_once(cx: &mut App) -> bool {
     let dock_start = cx.global::<KeysHost>().diagnostic.as_ref().and_then(|_| crate::dock::open_start_hwnd(cx));
     let host = cx.global_mut::<KeysHost>();
     let beat = host.service.heartbeat(fullscreen);
+    let mut candidate = None;
     if let Some(session) = &mut host.diagnostic {
-        if let Some(observer) = &mut session.launcher { observer.report(dock_start); }
+        if let Some(observer) = &mut session.launcher {
+            let paired = observer.report(dock_start);
+            if session.redirect && !host.log_only && session.since.elapsed() < Duration::from_secs(299) {
+                candidate = paired;
+            }
+        }
         let active = session.since.elapsed() < Duration::from_secs(300);
         let periodic = session.beats % 20 == 0;
         session.beats += 1;
@@ -776,6 +785,26 @@ fn beat_once(cx: &mut App) -> bool {
             host.diagnostic = None;
             log::warn!("RFSTART end");
         }
+    }
+    if let Some(pair) = candidate && let Some(shared) = host.service.shared()
+        && shared.win_on() && shared.combos_on() && !crate::dock::start_pending_or_open(cx) {
+        let task = cx.spawn(async move |cx| {
+            let Some(stamp) = pair.request() else { return };
+            for delay in [40, 80, 120, 160, 200] {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                if !shared.win_on() || !shared.combos_on() || rf_win::window::last_input_stamp() != Some(stamp) {
+                    log::warn!("RFSTART redirect cancelled");
+                    return;
+                }
+                if pair.ready(stamp) {
+                    let opened = cx.update(|cx| !crate::dock::start_pending_or_open(cx) && crate::dock::toggle_start(cx));
+                    log::warn!("RFSTART redirect native hidden, dock accepted={opened}");
+                    return;
+                }
+            }
+            log::warn!("RFSTART redirect timeout: native dismissal or origin focus not confirmed");
+        });
+        cx.global_mut::<KeysHost>().handoff = Some(task);
     }
     if matches!(beat, Beat::GaveUp) {
         log::debug!("keys: the layer has given up");
