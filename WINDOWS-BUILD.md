@@ -150,3 +150,15 @@ state, taken/passed count recognized chords, masked/refused count mask calls
 (including Alt). Elevation is sampled at reporting time, not at hardware input;
 None means unavailable. No typed characters, titles, process names, or raw
 key data are collected by this diagnostic. No upload is performed.
+
+From 1.3.19 the same five-minute session also subscribes to foreground,
+show/hide and cloak/uncloak events on the dock UI thread, independently of
+keyboard delivery. Check for three `RFSTART observer=... active=true` lines.
+Compare a bare Win tap over ordinary and elevated consoles, Win+S, clicking
+the dock logo, and deliberately opening Windows Search if available. Pause
+three seconds between actions and note the order. `ms` is event time relative
+to observer startup. `surface` is a session-local window number (0 if full);
+`visible_now`, `focused_now` and dimensions are sampled at the next heartbeat.
+Class and host labels are allowlisted. No titles, paths, IDs or screen contents
+are written by the observer. A host label is evidence, not proof of a launcher's
+purpose. `gone` means the foreground window disappeared before sampling.

@@ -519,6 +519,7 @@ pub(crate) fn toggle_show_desktop() {
 
 // A freshly created marker arms a short local session. No new timer or hook.
 struct StartDiagnostic {
+    launcher: Option<rf_win::start_trace::LauncherTrace>,
     since: std::time::Instant,
     beats: u32,
 }
@@ -532,7 +533,8 @@ impl StartDiagnostic {
         }
         let role = ROLE.get();
         log::warn!("RFSTART begin version={} role={role:?} duration=300s", env!("CARGO_PKG_VERSION"));
-        Some(Self { since: std::time::Instant::now(), beats: 0 })
+        let launcher = (role == Some(&Role::Dock)).then(rf_win::start_trace::LauncherTrace::install);
+        Some(Self { launcher, since: std::time::Instant::now(), beats: 0 })
     }
 }
 
@@ -557,6 +559,12 @@ struct KeysHost {
 }
 
 impl Global for KeysHost {}
+
+pub(crate) fn trace_logo(cx: &App) {
+    if cx.try_global::<KeysHost>().is_some_and(|h| h.diagnostic.is_some()) {
+        log::warn!("RFSTART stage=dock-logo");
+    }
+}
 
 /// Which process runs the layer: the dock (the shell host: the Windows key, Alt+Tab, and Win+E for the default file manager), or the
 /// file manager's own process, which only takes Win+E, and only while no dock runs (one of them takes it, never both).
@@ -743,9 +751,11 @@ fn beat_once(cx: &mut App) -> bool {
         return false;
     }
     let fullscreen = windows_switcher_takes_full_screen(crate::dock::is_fullscreen(cx), super::live::current());
+    let dock_start = cx.global::<KeysHost>().diagnostic.as_ref().and_then(|_| crate::dock::open_start_hwnd(cx));
     let host = cx.global_mut::<KeysHost>();
     let beat = host.service.heartbeat(fullscreen);
     if let Some(session) = &mut host.diagnostic {
+        if let Some(observer) = &mut session.launcher { observer.report(dock_start); }
         let active = session.since.elapsed() < Duration::from_secs(300);
         let periodic = session.beats % 20 == 0;
         session.beats += 1;
