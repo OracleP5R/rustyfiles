@@ -183,6 +183,31 @@ pub fn foreground_elevated() -> Option<bool> {
     if pid == 0 { None } else { elevation_of(Some(pid)) }
 }
 
+/// Mandatory label RID (normally 8192 medium or 12288 high). Keep unreadable
+/// tokens distinct from medium. Windows owns the SID within the query buffer.
+pub fn integrity_rid(pid: Option<u32>) -> Option<u32> {
+    use windows::Win32::Security::{GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, GetSidSubAuthorityCount, GetSidSubAuthority};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let process = match pid {
+            None => GetCurrentProcess(),
+            Some(p) => OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p).ok()?,
+        };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        if pid.is_some() { let _ = CloseHandle(process); }
+        opened.ok()?;
+        let mut buffer = [0usize; 64];
+        let mut len = 0;
+        let read = GetTokenInformation(token, TokenIntegrityLevel, Some(buffer.as_mut_ptr().cast()), std::mem::size_of_val(&buffer) as u32, &mut len);
+        let _ = CloseHandle(token);
+        read.ok()?;
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(sid, u32::from(last)))
+    }
+}
+
 /// Whether the process `pid` (this one for `None`) runs elevated: `None` when its token cannot be read.
 pub(crate) fn elevation_of(pid: Option<u32>) -> Option<bool> {
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -572,4 +597,12 @@ mod app_tests {
         dies.join().unwrap();
         assert!(wait_until_gone(&what));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostic_label_matches_self_by_pid() {
+    let own = integrity_rid(None);
+    assert!(own.is_some());
+    assert_eq!(own, integrity_rid(Some(std::process::id())));
 }

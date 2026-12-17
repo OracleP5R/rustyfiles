@@ -540,7 +540,7 @@ fn export_trace() -> std::io::Result<()> {
 impl StartDiagnostic {
     fn begin() -> Option<Self> {
         rf_win::start_trace::begin(&diagnostic_path()?).ok()?;
-        rf_win::start_trace::record(format_args!("RFSTART begin version={} role=Dock duration=600s redirect=true", env!("CARGO_PKG_VERSION")));
+        rf_win::start_trace::record(format_args!("RFSTART begin version={} role=Dock duration=600s redirect=false dock_rid={:?}", env!("CARGO_PKG_VERSION"), rf_win::single_instance::integrity_rid(None)));
         let launcher = rf_win::start_trace::LauncherTrace::install();
         Some(Self { launcher, since: std::time::Instant::now(), beats: 0 })
     }
@@ -563,7 +563,6 @@ fn controls(host: &mut KeysHost) {
         }
         Some(false) => {
             if host.diagnostic.is_some() {
-                host.redirect_task = None;
                 if let Some(shared) = host.service.shared() { shared.start_trace.enable(false); }
                 rf_win::start_trace::record(format_args!("RFSTART stop expired={expired}"));
                 host.diagnostic = None;
@@ -591,7 +590,6 @@ fn trace_focus(stage: &str, target: isize) {
 }
 
 struct KeysHost {
-    redirect_task: Option<Task<()>>,
     diagnostic: Option<StartDiagnostic>,
     service: KeyService<LowLevelHook>,
     log_only: bool,
@@ -789,7 +787,7 @@ fn start(cx: &mut App) {
         }
     });
     if ROLE.get() == Some(&Role::Dock) { rf_win::tray::diagnostic_icon(Some(false)); }
-    cx.set_global(KeysHost { redirect_task: None, diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
+    cx.set_global(KeysHost { diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
 }
 
 /// One beat: proves this thread is alive to the hook and lets the service look at the hook. False when the layer is gone.
@@ -802,12 +800,10 @@ fn beat_once(cx: &mut App) -> bool {
     let host = cx.global_mut::<KeysHost>();
     if ROLE.get() == Some(&Role::Dock) { controls(host); }
     let beat = host.service.heartbeat(fullscreen);
-    let mut candidate = None;
     if let Some(session) = &mut host.diagnostic {
-        if let Some(pair) = session.launcher.report(dock_start) {
+        if session.launcher.report(dock_start).is_some() {
             let eligible = !host.log_only && host.service.shared().is_some_and(|s| s.win_on() && s.combos_on());
-            rf_win::start_trace::record(format_args!("RFSTART paired eligible={eligible}"));
-            if eligible { candidate = Some(pair); }
+            rf_win::start_trace::record(format_args!("RFSTART paired eligible={eligible} passive=true"));
         }
         let periodic = session.beats % 2 == 0;
         let cooldown = host.service.cooldown_ms();
@@ -819,33 +815,15 @@ fn beat_once(cx: &mut App) -> bool {
             if periodic || counts != [0; 8] || matches!(beat, Beat::Reinstalled(_)) {
                 let [down, up, stale, cleared, taken, forwarded, masked, refused] = counts;
                 let elevated = rf_win::single_instance::foreground_elevated();
+                let canary = host.service.canary_count();
+                let switcher = shared.alt_on();
                 let callbacks = shared.hook_events();
                 let role = ROLE.get();
-                rf_win::start_trace::record(format_args!("RFSTART role={role:?} hook={installed} callbacks={callbacks} state={beat:?} cooldown_ms={cooldown} fullscreen={fullscreen} elevated={elevated:?} win={} search={} shell={} log_only={} down={down} up={up} stale={stale} cleared={cleared} taken={taken} passed={forwarded} masked={masked} refused={refused}", shared.win_on(), shared.search_on(), shared.combos_on(), shared.log_only()));
+                rf_win::start_trace::record(format_args!("RFSTART role={role:?} hook={installed} callbacks={callbacks} canary={canary} switcher={switcher} state={beat:?} cooldown_ms={cooldown} fullscreen={fullscreen} elevated={elevated:?} win={} search={} shell={} log_only={} down={down} up={up} stale={stale} cleared={cleared} taken={taken} passed={forwarded} masked={masked} refused={refused}", shared.win_on(), shared.search_on(), shared.combos_on(), shared.log_only()));
             }
         } else if periodic {
             rf_win::start_trace::record(format_args!("RFSTART hook={installed} state={beat:?} no shared layer"));
         }
-    }
-    if let Some(pair) = candidate && let Some(shared) = host.service.shared()
-        && shared.win_on() && shared.combos_on() && !crate::dock::start_pending_or_open(cx) {
-        let task = cx.spawn(async move |cx| {
-            let Some(stamp) = pair.request() else { return };
-            for delay in [40, 80, 120, 160, 200] {
-                cx.background_executor().timer(Duration::from_millis(delay)).await;
-                if !shared.win_on() || !shared.combos_on() || rf_win::window::last_input_stamp() != Some(stamp) {
-                    rf_win::start_trace::record(format_args!("RFSTART redirect cancelled"));
-                    return;
-                }
-                if pair.ready(stamp) {
-                    let opened = cx.update(|cx| !crate::dock::start_pending_or_open(cx) && crate::dock::toggle_start(cx));
-                    rf_win::start_trace::record(format_args!("RFSTART redirect native hidden, dock accepted={opened}"));
-                    return;
-                }
-            }
-            rf_win::start_trace::record(format_args!("RFSTART redirect timeout: native dismissal or origin focus not confirmed"));
-        });
-        cx.global_mut::<KeysHost>().redirect_task = Some(task);
     }
     if matches!(beat, Beat::GaveUp) {
         log::debug!("keys: the layer has given up");
@@ -857,6 +835,9 @@ fn on_posted(p: Posted, cx: &mut App) {
     let Some((log_only, shared)) = cx.try_global::<KeysHost>().and_then(|h| h.service.shared().map(|s| (h.log_only, s))) else { return };
     if cx.global::<KeysHost>().diagnostic.is_some() {
         let stage = match p {
+            Posted::Chord { effect: Effect::Open { .. }, .. } => Some("switcher-open"),
+            Posted::Chord { effect: Effect::Choose, .. } => Some("switcher-choose"),
+            Posted::Chord { effect: Effect::Cancel, .. } => Some("switcher-cancel"),
             Posted::StartTap => Some("tap-dispatch"),
             Posted::StartHandoff => Some("fallback-dispatch"),
             Posted::WinCombo(Combo::Search) => Some("search-dispatch"),
@@ -868,7 +849,6 @@ fn on_posted(p: Posted, cx: &mut App) {
         }
     }
     // A newer command supersedes any pending handoff.
-    cx.global_mut::<KeysHost>().redirect_task = None;
     cx.global_mut::<KeysHost>().handoff = None;
     let mut actions = GpuiActions { cx, shared: shared.clone() };
     handle(p, log_only, &shared, &mut actions);
