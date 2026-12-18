@@ -125,7 +125,8 @@ impl ActivateOps for Win32Ops {
 
     fn restore(&mut self, hwnd: isize) -> bool {
         use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync};
-        unsafe { ShowWindowAsync(h(hwnd), SW_RESTORE).as_bool() }
+        (crate::osver::is_win11() && crate::dock::launch::post_restore(h(hwnd)))
+            || unsafe { ShowWindowAsync(h(hwnd), SW_RESTORE).as_bool() }
     }
 
     fn switch_to(&mut self, hwnd: isize) {

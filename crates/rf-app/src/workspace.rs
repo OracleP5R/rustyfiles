@@ -807,6 +807,8 @@ pub struct Workspace {
     applied_backdrop: Option<crate::settings::BackdropPref>,
     /// The backdrop setting last seen: a change of it lets Glass try again after a failure.
     backdrop_pref_seen: Option<crate::settings::BackdropPref>,
+    #[cfg(windows)]
+    close_pending: bool,
     /// This window's Glass: the HWND the engine was given (0: none), the tint it was given, and whether it failed (the window is on Mica).
     glass_hwnd: isize,
     glass_dark: Option<bool>,
@@ -2575,6 +2577,10 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
             if let Some(ws) = ws.upgrade() {
+                #[cfg(windows)]
+                if ws.update(cx, |w, cx| w.defer_caption_close(window, cx)) {
+                    return false;
+                }
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
@@ -2620,6 +2626,8 @@ impl Workspace {
             frame_dark: None,
             applied_backdrop: None,
             backdrop_pref_seen: None,
+            #[cfg(windows)]
+            close_pending: false,
             glass_hwnd: 0,
             glass_dark: None,
             glass_failed: false,
@@ -3628,6 +3636,26 @@ impl Workspace {
         }
     }
 
+    // Leave the original opaque frame available for the animation tool's
+    // snapshot. Remove through GPUI instead of posting another WM_CLOSE.
+    #[cfg(windows)]
+    fn defer_caption_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.close_pending { return true; }
+        if !rf_win::dock::launch::caption_animations() || self.is_picker() || !crate::settings::animations()
+            || rf_win::window::is_minimized(crate::look::window::hwnd_of(window)) {
+            return false;
+        }
+        self.close_pending = true;
+        self.save_session(window, cx);
+        Self::release_preview_host(window);
+        let handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            let _ = cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()));
+        }).detach();
+        true
+    }
+
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         // The index comes from the tab strip as it was last drawn: a second quick click on a close button (or a middle click) can arrive
         // before the strip is drawn again, naming a tab that is already gone ("removal index (is 2) should be < len (is 2)", a panic in
@@ -3654,6 +3682,8 @@ impl Workspace {
                 }
                 return;
             }
+            #[cfg(windows)]
+            if self.defer_caption_close(window, cx) { return; }
             self.save_session(window, cx);
             Self::release_preview_host(window);
             window.remove_window();
