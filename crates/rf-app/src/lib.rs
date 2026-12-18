@@ -646,7 +646,14 @@ fn open_main_window_handle(
             placed.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
         }
     };
+    // Showing the HWND before the workspace exists can expose a gray frame
+    // during the opening animation. Do not wait for capture: a hidden window
+    // may not participate in capture until it is shown.
+    #[cfg(windows)]
+    let stage_glass = cx.global::<settings::Settings>().backdrop_in_use() == settings::BackdropPref::Glass;
     let options = WindowOptions {
+        #[cfg(windows)]
+        show: !stage_glass,
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(MAIN_WINDOW_MIN_SIZE.0), px(MAIN_WINDOW_MIN_SIZE.1))),
@@ -656,7 +663,16 @@ fn open_main_window_handle(
         ..TitleBar::window_options()
     };
     match crate::look::window::open_root_window_now(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {
-        Ok((handle, ws)) => Some((handle, ws)),
+        Ok((handle, ws)) => {
+            #[cfg(windows)]
+            if stage_glass {
+                if let Err(e) = handle.update(cx, |_, window, _| window.activate_window()) {
+                    log::error!("activate glass window: {e:#}");
+                    return None;
+                }
+            }
+            Some((handle, ws))
+        }
         Err(e) => {
             log::error!("open window: {e:#}");
             rf_win::handover::trace("open window: failed");
