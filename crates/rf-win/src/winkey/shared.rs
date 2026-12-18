@@ -20,6 +20,9 @@ use super::queue::{Posted, Queue};
 pub const HEARTBEAT_EVERY_MS: u64 = 250;
 /// A heartbeat older than this means the interface is not there: the layer fails open.
 pub const STALE_AFTER_MS: u64 = 1_000;
+/// How long the clipboard panel's keys stay ours after the last beat or opening: a few beats, so that a stalled interface lets go of
+/// the arrows and Enter by itself.
+pub const CLIP_LEASE_MS: u64 = 1_000;
 
 /// Milliseconds since the layer's clock started. Real, or set by hand in tests.
 pub struct Clock {
@@ -130,6 +133,9 @@ pub struct Shared {
     /// Win+A (bit 0) and Win+N (bit 1) are ours: they open the dock's control centre and notifications instead of Windows' Quick
     /// Settings and notification panel, which Explorer answers beside the dock.
     panels_on: AtomicU8,
+    /// The clipboard panel is open and its keys (arrows, Enter, Esc, Delete) are ours until this clock reading, plus one (0: closed).
+    /// Written by the interface thread only: the open and every beat refresh it, so a stalled interface lets go of the keys by itself.
+    clip_until: AtomicU64,
     log_only: AtomicBool,
     fullscreen: AtomicBool,
     /// The clock's reading at the last heartbeat, plus one (0: never stamped).
@@ -165,6 +171,7 @@ impl Shared {
             digits_on: AtomicBool::new(false),
             search_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
+            clip_until: AtomicU64::new(0),
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
             heartbeat: AtomicU64::new(0),
@@ -208,6 +215,10 @@ impl Shared {
     pub fn beat(&self, fullscreen: bool) {
         self.fullscreen.store(fullscreen, Ordering::Relaxed);
         self.heartbeat.store(self.clock.now_ms().saturating_add(1), Ordering::Release);
+        // (the panel's keys are leased from beat to beat: written by the interface thread only, like the open and the close)
+        if self.clip_until.load(Ordering::Relaxed) != 0 {
+            self.set_clip_open(true, self.clock.now_ms().saturating_add(CLIP_LEASE_MS));
+        }
     }
 
     /// The switcher closed by itself (a card was chosen, Escape, a click, the foreground was lost): the chord of that opening is over.
@@ -306,6 +317,17 @@ impl Shared {
         self.panels_on.store(u8::from(control_centre) | (u8::from(notifications) << 1), Ordering::Relaxed);
     }
 
+    /// The clipboard panel is open ([`Shared::clip_open`]); its keys are ours until `until_ms` on the layer's clock. `false` closes it.
+    pub fn set_clip_open(&self, on: bool, until_ms: u64) {
+        self.clip_until.store(if on { until_ms.saturating_add(1) } else { 0 }, Ordering::Release);
+    }
+
+    /// Whether the clipboard panel's keys are ours now: it is open and its deadline has not passed.
+    pub fn clip_open(&self) -> bool {
+        let until = self.clip_until.load(Ordering::Acquire);
+        until != 0 && self.clock.now_ms().saturating_add(1) < until
+    }
+
     /// True when the whole layer must pass every key: the heartbeat is stale or was never made (the interface's thread is not
     /// answering, so nothing it would be asked to open could open).
     pub fn stale(&self) -> bool {
@@ -313,10 +335,12 @@ impl Shared {
         beat == 0 || self.clock.now_ms().saturating_add(1).saturating_sub(beat) > STALE_AFTER_MS
     }
 
-    /// True when the SWITCHER's part must pass every key: [`stale`](Self::stale), or a full-screen program is in front (a game keeps
-    /// Windows' own Alt+Tab, which knows how to take it out of full screen; the host reports one only while Explorer is there to
-    /// run that Alt+Tab, because as the shell Alt+Tab would otherwise show nothing at all). The Windows key does NOT stand down for a full-screen
-    /// program: the user who chose our Start means it in a game too, and the dock brings its Start panel up over the program (`dock::host::peek_over_fullscreen`).
+    /// True when the SWITCHER's part must pass every key: [`stale`](Self::stale), or an exclusive full-screen program is in front.
+    /// The host now reports only exclusive full-screen, where nothing can be drawn over the program, so Windows keeps Alt+Tab there
+    /// (it knows how to take the program out of full screen, and the host reports it only while Explorer is there to run that Alt+Tab,
+    /// because as the shell Alt+Tab would otherwise show nothing at all). Over a borderless full-screen window our switcher opens.
+    /// The Windows key does NOT stand down for a full-screen program: the user who chose our Start means it in a game too, and the
+    /// dock brings its Start panel up over the program (`dock::host::peek_over_fullscreen`).
     pub fn standing_down(&self) -> bool {
         self.fullscreen.load(Ordering::Relaxed) || self.stale()
     }

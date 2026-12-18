@@ -827,6 +827,7 @@ fn tar_copy<W: Write, R: Read>(
 mod tests {
     use std::fs::File;
     use super::*;
+    use std::fs::File;
     use crate::{CompressOptions, Format, compress_with, extract_with, list_with};
     use std::sync::atomic::{AtomicU32, Ordering};
 
