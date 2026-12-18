@@ -1597,6 +1597,33 @@ pub fn refresh_places_everywhere(cx: &mut App) {
     }
 }
 
+/// When a main window was last asked to close (its close button, Alt+F4): what [`close_took`] measures from.
+static CLOSE_ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn note_close_asked() {
+    if let Ok(mut g) = CLOSE_ASKED.lock() {
+        *g = Some(std::time::Instant::now());
+    }
+}
+
+/// How long ago the window that has just gone was asked to close; asked once.
+pub(crate) fn close_took() -> Option<std::time::Duration> {
+    CLOSE_ASKED.lock().ok().and_then(|mut g| g.take()).map(|t| t.elapsed())
+}
+
+/// Runs one step of closing a window and says so in the log when it held the window for long. WHY: two users report a window that
+/// takes one to two seconds to close once it has stood open for a while (issue 3699), with "ui held" in their logs and nothing that
+/// names the step; here it closes in 6 ms whatever is tried. A reporter's log holds warnings only, so a slow step is a warning.
+fn timed_close_step<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    let t = std::time::Instant::now();
+    let r = f();
+    let ms = t.elapsed().as_millis();
+    if ms >= 150 {
+        log::warn!("close: {what} took {ms} ms");
+    }
+    r
+}
+
 pub fn save_all_sessions(cx: &mut App) {
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
     for (handle, ws) in list {
@@ -1792,6 +1819,21 @@ fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs
     WindowStart::At(loc)
 }
 
+/// A request that names no folder: a plain start (empty), Win+E and an explicit Home. With `reuse_window_on_launch` such a request
+/// only brings the open window forward: it has nothing to show that the window does not show already. (A plain start was covered
+/// already; Win+E, which the Dock and the key layer hand over as `--win-e`, and an explicit Home still got a Home tab each time.)
+pub(crate) fn names_no_folder(msg: &str) -> bool {
+    let t = msg.trim();
+    t.is_empty() || t == WIN_E_ARG || t == rf_core::history::HOME_SHELL_PARSING
+}
+
+/// [`names_no_folder`], and with Settings → `this_pc_opens_home` on also a request for This PC (the Dock's This PC and File Explorer
+/// buttons, a shortcut to `shell:MyComputerFolder` or `::{20D04FE0-...}`): This PC opens as Home then, so such a request has nothing
+/// to show that Home does not, and it got a Home tab per start.
+pub(crate) fn names_no_folder_for(msg: &str, this_pc_opens_home: bool) -> bool {
+    names_no_folder(msg) || (this_pc_opens_home && parse_launch(msg).0.is_this_pc())
+}
+
 pub fn route_ipc(msg: String, cx: &mut App) {
     route_ipc_shown(msg, cx);
 }
@@ -1869,7 +1911,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     // Settings → `reuse_window_on_launch`: a start with no folder only brings the open window forward, no new tab
-    if msg.trim().is_empty() && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
+    if names_no_folder_for(&msg, cx.global::<crate::settings::Settings>().this_pc_opens_home) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
         crate::shell::desktop::open::mark("main: the open window was brought forward, no tab");
         return true;
     }
@@ -2082,6 +2124,13 @@ mod search_history_tests {
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
     matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads)
+}
+
+/// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
+/// This PC into Home.
+fn same_place(a: &Location, b: &Location, this_pc_opens_home: bool) -> bool {
+    let norm = |l: &Location| if this_pc_opens_home && l.is_this_pc() { Location::Home } else { l.clone() };
+    norm(a) == norm(b)
 }
 
 fn should_reuse_tab(loc: &Location, reuse_existing_tab: bool) -> bool {
@@ -2538,10 +2587,11 @@ impl Workspace {
         .detach();
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
+            note_close_asked();
             if let Some(ws) = ws.upgrade() {
-                return ws.update(cx, |w, cx| w.prepare_close(window, cx));
+                return timed_close_step("preparing window close", || ws.update(cx, |w, cx| w.prepare_close(window, cx)));
             }
-            Self::release_preview_host(window);
+            timed_close_step("releasing the preview host", || Self::release_preview_host(window));
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
@@ -2705,7 +2755,13 @@ impl Workspace {
             None => this.open_tab(startup_folder(&prefs).map(Location::Path).unwrap_or(Location::Home), window, cx),
         }
         if let Some(loc) = extra_tab {
-            this.open_tab(loc, window, cx);
+            // The place Win+E asks for may be one of the restored tabs already (the session saved when the window last closed has the
+            // tab this very request added): it comes to the front instead of one more tab of the same place each time the window is
+            // closed and Win+E opens it again.
+            match this.tab_showing_place(&loc, prefs.this_pc_opens_home, cx) {
+                Some(ix) => this.activate(ix, window, cx),
+                None => this.open_tab(loc, window, cx),
+            }
         }
         // The tabs a window opens WITH are simply there: the opening animation is for a tab that is opened in a window one is looking
         // at. WHY: `open_tab` started it for the first tab too, so every new window spent its first third of a second growing its
@@ -3296,6 +3352,13 @@ impl Workspace {
     }
 
     /// A tab that shows `loc` in one of its panes: the active one when it does, else the first.
+    /// The tab (the one in front first) that shows `loc`, with This PC and Home taken for one place when `this_pc_opens_home` sends
+    /// This PC to Home.
+    fn tab_showing_place(&self, loc: &Location, this_pc_opens_home: bool, cx: &App) -> Option<usize> {
+        let shows = |t: &Tab| std::iter::once(&t.left).chain(t.right.as_ref()).any(|v| same_place(v.read(cx).location(), loc, this_pc_opens_home));
+        if self.tabs.get(self.active).is_some_and(shows) { Some(self.active) } else { self.tabs.iter().position(shows) }
+    }
+
     fn tab_showing(&self, loc: &Location, cx: &App) -> Option<usize> {
         let shows = |t: &Tab| std::iter::once(&t.left).chain(t.right.as_ref()).any(|v| v.read(cx).location() == loc);
         if self.tabs.get(self.active).is_some_and(shows) { Some(self.active) } else { self.tabs.iter().position(shows) }
@@ -13341,6 +13404,20 @@ mod picker_single_pane_tests {
     }
 
     #[test]
+    fn a_restored_tab_of_the_place_win_e_asks_for_is_not_added_again() {
+        use super::same_place;
+        let this_pc = Location::this_pc();
+        let folder = Location::Path(PathBuf::from("C:/Users"));
+        assert!(same_place(&Location::Home, &Location::Home, false));
+        assert!(same_place(&this_pc, &this_pc, false));
+        assert!(!same_place(&this_pc, &Location::Home, false), "two places while This PC stays This PC");
+        assert!(same_place(&this_pc, &Location::Home, true), "This PC opens Home: the restored Home tab is the one");
+        assert!(same_place(&Location::Home, &this_pc, true));
+        assert!(!same_place(&folder, &Location::Home, true));
+        assert!(!same_place(&folder, &this_pc, true));
+    }
+
+    #[test]
     fn should_reuse_tab_respects_setting_and_keeps_one_tab_pages() {
         let folder = Location::Path(PathBuf::from(r"C:\Users"));
         assert!(!super::should_reuse_tab(&folder, false));
@@ -13350,6 +13427,41 @@ mod picker_single_pane_tests {
         for page in [Location::Settings, Location::RecycleBin, Location::Downloads] {
             assert!(super::should_reuse_tab(&page, false));
             assert!(super::should_reuse_tab(&page, true));
+        }
+    }
+}
+
+#[cfg(test)]
+mod launch_reuse_tests {
+    use super::{WIN_E_ARG, names_no_folder};
+
+    #[test]
+    fn a_request_without_a_folder_is_a_plain_start_win_e_or_home() {
+        for m in ["", "  ", "\n", WIN_E_ARG, rf_core::history::HOME_SHELL_PARSING] {
+            assert!(names_no_folder(m), "{m:?}");
+        }
+        for m in [r"C:\Users", "shell:RecycleBinFolder", "--quick-search", "\u{1}select:C:/a.txt"] {
+            assert!(!names_no_folder(m), "{m:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod this_pc_start_tests {
+    use super::{WIN_E_PLACE, names_no_folder_for};
+
+    #[test]
+    fn a_request_for_this_pc_names_no_folder_when_this_pc_opens_home() {
+        let this_pc = [WIN_E_PLACE, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"];
+        for m in this_pc {
+            assert!(names_no_folder_for(m, true), "{m:?}: This PC is Home, the open window shows it");
+            assert!(!names_no_folder_for(m, false), "{m:?}: This PC stays a place of its own: a tab, as before");
+        }
+        for m in ["", "--win-e", "shell:Home"] {
+            assert_eq!(names_no_folder_for(m, true), names_no_folder_for(m, false), "{m:?}");
+        }
+        for m in ["C:/Users", "shell:RecycleBinFolder", "--quick-search"] {
+            assert!(!names_no_folder_for(m, true), "{m:?}");
         }
     }
 }
