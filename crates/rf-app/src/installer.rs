@@ -120,6 +120,57 @@ fn remember_dialogs_turned_off() {
     }
 }
 
+/// Remove only files owned by the shortcut diagnostics. Reports exported by the
+/// user and unrelated files in the settings folder are not installer assets.
+fn clear_shortcut_traces(dir: &Path) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::ErrorKind;
+    fn remove(path: &Path) -> std::io::Result<()> {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+    remove(&dir.join("start-diagnostic.enabled"))?;
+    let folder = dir.join("diagnostics");
+    let meta = match fs::symlink_metadata(&folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    use std::os::windows::fs::MetadataExt;
+    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+        return Err(std::io::Error::other("diagnostics is not a plain directory"));
+    }
+    for entry in fs::read_dir(&folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(version) = name.to_str().and_then(|s| s.strip_prefix("start-")).and_then(|s| s.strip_suffix(".log")) else { continue };
+        if version.split('.').count() == 3 && version.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) && entry.file_type()?.is_file() {
+            remove(&entry.path())?;
+        }
+    }
+    if fs::read_dir(&folder)?.next().is_none() { fs::remove_dir(&folder)?; }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn shortcut_cleanup_preserves_user_files_and_is_repeatable() {
+    let root = std::env::temp_dir().join(format!("rf-cleanup-{}", std::process::id()));
+    let folder = root.join("diagnostics");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["start-1.3.25.log", "start-notes.log"] { std::fs::write(folder.join(name), "sample").unwrap(); }
+    std::fs::write(root.join("start-diagnostic.enabled"), "").unwrap();
+    clear_shortcut_traces(&root).unwrap();
+    assert!(!folder.join("start-1.3.25.log").exists());
+    assert!(!root.join("start-diagnostic.enabled").exists());
+    assert!(folder.join("start-notes.log").exists());
+    std::fs::remove_file(folder.join("start-notes.log")).unwrap();
+    clear_shortcut_traces(&root).unwrap();
+    clear_shortcut_traces(&root).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
 fn before_uninstall() {
     let classes = rf_win::default_fm::CLASSES;
@@ -144,6 +195,12 @@ fn before_uninstall() {
     std::thread::sleep(Duration::from_millis(500));
     // and so does a running dock (a process of its own that outlives rustyfiles' window)
     crate::dock::control::stop_for_update();
+    if crate::dock::control::is_running() {
+        log::warn!("uninstall: dock still running after shutdown request");
+    }
+    if let Some(dir) = crate::settings::app_dir() && let Err(e) = clear_shortcut_traces(&dir) {
+        log::warn!("uninstall: could not finish shortcut diagnostic cleanup: {e}");
+    }
     // The add-ons live beside rustyfiles' folder, so the uninstall would leave them (see `addons::root`): HyperDownload's browser
     // and "Open with" entries go first, while its program is there, then the folder (what a running add-on holds stays).
     crate::hyperdownload::unregister_host();

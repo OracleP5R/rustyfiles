@@ -611,15 +611,26 @@ impl Drop for StartDiagnostic {
     }
 }
 
-fn controls(host: &mut KeysHost) {
+fn controls(host: &mut KeysHost, visible: bool) {
     use rf_win::tray::TraceAction;
     use rf_win::shortcut_trial::{self, State};
+    if visible != host.controls_visible {
+        host.controls_visible = visible;
+        if !visible {
+            shortcut_trial::stop();
+            host.trial = State::Off;
+            if let Some(shared) = host.service.shared() { shared.start_trace.enable(false); }
+            host.diagnostic = None;
+        }
+        rf_win::tray::diagnostic_icon(visible.then_some(false));
+    }
+    if !visible { return; }
     let expired = host.diagnostic.as_ref().is_some_and(|d| d.since.elapsed() >= Duration::from_secs(600));
     let action = if expired { Some(TraceAction::Toggle) } else { rf_win::tray::diagnostic_action() };
     match action {
         Some(TraceAction::Trial) => {
-            if host.diagnostic.is_none() || host.log_only {
-                rf_win::tray::notify("RustyFiles", "Enable the green Start trace first. Trial unavailable in log-only mode.");
+            if host.log_only || !host.service.installed() {
+                rf_win::tray::notify("RustyFiles", "Keyboard integration unavailable. Check the keyboard service and log-only mode.");
             } else if matches!(shortcut_trial::state(), State::Active | State::Waiting) {
                 shortcut_trial::stop();
             } else if let Some(shared) = host.service.shared() {
@@ -632,12 +643,12 @@ fn controls(host: &mut KeysHost) {
         }
         Some(TraceAction::Toggle) => {
             if host.diagnostic.is_some() {
-                shortcut_trial::stop();
                 if let Some(shared) = host.service.shared() { shared.start_trace.enable(false); }
                 rf_win::start_trace::record(format_args!("RFSTART stop expired={expired}"));
                 host.diagnostic = None;
             } else {
                 host.diagnostic = StartDiagnostic::begin();
+                rf_win::start_trace::record(format_args!("RFSTART trial={:?}", shortcut_trial::state()));
                 if host.diagnostic.is_none() {
                     rf_win::tray::notify("RustyFiles Start", "Unable to create the diagnostic log");
                 } else if let Some(shared) = host.service.shared() {
@@ -651,6 +662,7 @@ fn controls(host: &mut KeysHost) {
     }
     let trial = shortcut_trial::state();
     if trial != host.trial {
+        if trial == State::Failed { rf_win::tray::notify("RustyFiles", "Shortcut helper unavailable or cancelled. Middle-click to retry."); }
         host.trial = trial;
         rf_win::start_trace::record(format_args!("RFSTART trial={trial:?}"));
         rf_win::tray::diagnostic_icon(Some(host.diagnostic.is_some()));
@@ -667,6 +679,7 @@ fn trace_focus(stage: &str, target: isize) {
 
 struct KeysHost {
     deliver: Deliver,
+    controls_visible: bool,
     trial: rf_win::shortcut_trial::State,
     diagnostic: Option<StartDiagnostic>,
     service: KeyService<LowLevelHook>,
@@ -882,8 +895,7 @@ fn start(cx: &mut App) {
             }
         }
     });
-    if ROLE.get() == Some(&Role::Dock) { rf_win::tray::diagnostic_icon(Some(false)); }
-    cx.set_global(KeysHost { deliver, trial: rf_win::shortcut_trial::State::Off, diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
+    cx.set_global(KeysHost { controls_visible: false, deliver, trial: rf_win::shortcut_trial::State::Off, diagnostic: None, service, log_only, last_ready: String::new(), _beat: beat, _posts: posts, handoff: None });
     crate::clip_panel::sync(cx);
 }
 
@@ -898,9 +910,10 @@ fn beat_once(cx: &mut App) -> bool {
         crate::dock::is_fullscreen(cx) && rf_win::dock::fullscreen::exclusive_d3d(),
         super::live::current(),
     );
+    let visible = cx.try_global::<Settings>().is_some_and(|s| s.dock_shortcut_controls);
     let dock_start = cx.global::<KeysHost>().diagnostic.as_ref().and_then(|_| crate::dock::open_start_hwnd(cx));
     let host = cx.global_mut::<KeysHost>();
-    if ROLE.get() == Some(&Role::Dock) { controls(host); }
+    if ROLE.get() == Some(&Role::Dock) { controls(host, visible); }
     let beat = host.service.heartbeat(fullscreen);
     if let Some(session) = &mut host.diagnostic {
         if session.launcher.report(dock_start).is_some() {

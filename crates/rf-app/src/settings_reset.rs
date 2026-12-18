@@ -53,6 +53,7 @@ const KEEP_ALWAYS: &[&str] = &[
 /// picker dialogs' remembered size and pane, the last search's globe position, and the sidebar click's own memory
 /// (`sidebar_folded`: "not a choice of Settings", the struct says so).
 const KEEP_PRIVATE: &[&str] = &[
+    "sidebar_groups", "recent_hidden", "recent_removed", "dismissed_update",
 
     "dialog_folders", "dialog_last_folders", "dock_weather_city", "ferry_inbox", "ferry_name",
     "picker_preview_open", "picker_search_everywhere", "picker_size", "props_size",
@@ -65,6 +66,7 @@ const KEEP_PRIVATE: &[&str] = &[
 /// width, the preview pane's size) and the drives' own places and icons, which the sidebar draws itself.
 /// Newer fields whose page is not mapped above yet: until a page lists them, only the reset-all puts them back.
 const ONLY_RESET_ALL: &[&str] = &[
+    "hide_tray_icon", "search_max_results",
 
     "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width",
     "hd_pinned_top", "own_thumbnails", "restore_session", "sidebar_bin_in_list",
@@ -160,6 +162,8 @@ pub fn changed_all(settings: &Settings) -> Vec<&'static str> {
 /// Kept by hand because a struct field that serialises to nothing at its default leaves no key in the default's table to
 /// discover it from; the test also holds it against the default's table, so a serde rename fails loudly instead of silently.
 const FIELD_NAMES: &[&str] = &[
+    "dock_shortcut_controls", "dock_switcher_glass", "dock_opacity", "dock_fullscreen_ignored_apps",
+    "sidebar_groups", "recent_hidden", "recent_removed", "dismissed_update", "hide_tray_icon", "search_max_results",
 
     "desktop_active_alpha", "desktop_double_click", "desktop_fade_ms", "desktop_flashlight", "desktop_hide_arrows", "desktop_hide_labels", "desktop_idle_alpha", "desktop_idle_ms", "desktop_light_radius",
     "theme", "language", "default_view", "default_row_size", "default_grid_size", "show_hidden",
@@ -281,7 +285,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::HyperMouse, &["cursor_blur", "cursor_blur_hide", "cursor_blur_length", "cursor_blur_opacity", "cursor_blur_speed", "cursor_shake"]),
     (Sub::HyperSearch, &["quick_search", "quick_search_bookmarks", "quick_search_file_limit", "quick_search_keys", "quick_search_recent", "web_search"]),
     (Sub::FileSearch, &["index_clouds", "index_drives", "index_excluded", "index_hard_drives", "name_index", "search_index"]),
-    (Sub::DockGeneral, &["dock_adaptive_tone", "dock_all_monitors", "dock_apps_left", "dock_autohide", "dock_autohide_delay", "dock_autohide_slide", "dock_autohide_windows", "dock_backdrop_always", "dock_corner_radius", "dock_enabled", "dock_gap_menu", "dock_hypertask", "dock_labels", "dock_text_color", "dock_lively", "dock_lock_icons", "dock_magnify", "dock_maximized_backdrop", "dock_minimize_flight", "dock_opaque", "dock_performance", "dock_pins_left", "dock_position", "dock_preview_size", "dock_reserve", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_show_desktop", "dock_side_same", "dock_side_size", "dock_side_tall", "dock_size", "dock_start_grow", "dock_switcher_hover_selects", "dock_tray_compact", "dock_tray_two_rows", "dock_weather_location", "shell_desktop_cover", "shell_hide_taskbar", "shell_own_switcher", "shell_taskbar_fully_hidden", "shell_tray_host", "shell_win_key"]),
+    (Sub::DockGeneral, &["dock_shortcut_controls", "dock_switcher_glass", "dock_opacity", "dock_fullscreen_ignored_apps", "dock_adaptive_tone", "dock_all_monitors", "dock_apps_left", "dock_autohide", "dock_autohide_delay", "dock_autohide_slide", "dock_autohide_windows", "dock_backdrop_always", "dock_corner_radius", "dock_enabled", "dock_gap_menu", "dock_hypertask", "dock_labels", "dock_text_color", "dock_lively", "dock_lock_icons", "dock_magnify", "dock_maximized_backdrop", "dock_minimize_flight", "dock_opaque", "dock_performance", "dock_pins_left", "dock_position", "dock_preview_size", "dock_reserve", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_show_desktop", "dock_side_same", "dock_side_size", "dock_side_tall", "dock_size", "dock_start_grow", "dock_switcher_hover_selects", "dock_tray_compact", "dock_tray_two_rows", "dock_weather_location", "shell_desktop_cover", "shell_hide_taskbar", "shell_own_switcher", "shell_taskbar_fully_hidden", "shell_tray_host", "shell_win_key"]),
     (Sub::DockLeft, &["dock_own_start", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_start_main_only", "dock_start_recommended", "dock_start_size", "dock_weather_location", "shell_clip_panel"]),
     (Sub::DockMiddle, &["dock_app_badges", "dock_app_menu", "dock_apps_where", "dock_compact_when_thin", "dock_hide_downloads", "dock_hide_recycle_bin", "dock_hover_previews", "dock_ignored_apps", "dock_pins_main_only", "dock_preview_middle_close", "dock_recent_apps", "dock_running_divider", "dock_thin_when_maximized", "dock_window_title_size"]),
     (Sub::DockRight, &["dock_battery_level", "dock_calendar_url", "dock_cc_hidden", "dock_clock_hide_date", "dock_clock_seconds", "dock_own_calendar", "dock_own_control_centre", "dock_own_notifications", "dock_status_hidden", "dock_status_order", "dock_volume_preview_sound"]),

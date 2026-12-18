@@ -1118,10 +1118,12 @@ pub(crate) fn start_mark(step: &str) {
 }
 
 pub fn main() {
+    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(rf_win::shortcut_trial::ARG)) {
         rf_win::shortcut_trial::run();
         return;
     }
+    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--start-delivery-test")) {
         rf_win::start_trace::privilege_probe();
         return;
