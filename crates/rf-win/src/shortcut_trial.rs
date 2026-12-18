@@ -152,7 +152,7 @@ pub fn run() {
     let mut service = KeyService::system(Arc::new(move |p| {
         // Best effort only: Windows can decline foreground permission. Never
         // grant it globally or to a process supplied by a shortcut message.
-        if matches!(p, Posted::StartTap | Posted::WinCombo(Combo::Search)) {
+        if matches!(p, Posted::StartTap | Posted::WinCombo(Combo::Search) | Posted::Chord { effect: Effect::Choose, .. }) {
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
         }
         if allowed(p, 15) { exchange(target, cookie, p.encode()); }

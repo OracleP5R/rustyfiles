@@ -190,6 +190,10 @@ pub fn apply_effect(effect: Effect, cx: &mut App) {
 /// closed.
 pub fn close(how: Closing, cx: &mut App) {
     let Some((active, on_closed)) = cx.try_global::<Active>().map(|a| (a.handle, a.on_closed.clone())) else { return };
+    let trial = rf_win::shortcut_trial::state() == rf_win::shortcut_trial::State::Active;
+    let retry = if trial && matches!(how, Closing::Chosen(_)) && rf_win::single_instance::foreground_elevated() == Some(true) {
+        rf_win::window::last_input_stamp().map(|stamp| (stamp, rf_win::dock::foreground_root()))
+    } else { None };
     // from here on the switcher counts as closed: a second close, a key or a click does nothing
     cx.remove_global::<Active>();
     cx.spawn(async move |cx| {
@@ -220,6 +224,9 @@ pub fn close(how: Closing, cx: &mut App) {
                 geo::give_back(target);
             }
         }
+        if trial {
+            rf_win::start_trace::record(format_args!("RFSTART switcher-close outcome={outcome:?} elevated_origin={}", retry.is_some()));
+        }
         match outcome {
             Some(Outcome::Done) | None => {}
             Some(Outcome::Gone) => log::debug!("switcher: the chosen window is gone"),
@@ -227,6 +234,19 @@ pub fn close(how: Closing, cx: &mut App) {
         }
         if let Some(f) = on_closed {
             cx.update(|cx| f(how, cx));
+        }
+        if let (Some((stamp, origin)), Closing::Chosen(target)) = (retry, how)
+            && outcome != Some(Outcome::Gone) {
+            for check in 0..2 {
+                cx.background_executor().timer(std::time::Duration::from_millis(85)).await;
+                if rf_win::shortcut_trial::state() != rf_win::shortcut_trial::State::Active
+                    || rf_win::window::last_input_stamp() != Some(stamp) || cx.update(|cx| is_open(cx)) { return; }
+                let front = rf_win::dock::foreground_root();
+                let selected = front == target;
+                let retried = check == 0 && front == origin && activate::retry_choice(&mut Win32Ops, target, origin);
+                rf_win::start_trace::record(format_args!("RFSTART switcher-check selected={selected} retried={retried}"));
+                if !retried { return; }
+            }
         }
     })
     .detach();
