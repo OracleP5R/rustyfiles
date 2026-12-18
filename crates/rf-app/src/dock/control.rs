@@ -30,6 +30,7 @@ pub enum Command {
     /// Stop and start again (`rustyfiles --shell-restart`).
     Restart,
     Reload,
+    Shortcut(&'static str),
     /// The size slider moved or was let go.
     Size(rf_win::dock::size_live::Msg),
     /// A test run only (a dock started with `RUSTYFILES_TOASTS_FAKE`, whose notifications are made up): open or close the bell's
@@ -46,6 +47,11 @@ pub fn parse_command(line: &str) -> Command {
         "stop" => Command::Stop,
         "restart" => Command::Restart,
         "reload" => Command::Reload,
+        "shortcut-authorize" => Command::Shortcut("authorize"),
+        "shortcut-stop" => Command::Shortcut("stop"),
+        "shortcut-status" => Command::Shortcut("status"),
+        "shortcut-trace" => Command::Shortcut("trace"),
+        "shortcut-export" => Command::Shortcut("export"),
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
         other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
@@ -59,6 +65,7 @@ pub enum Step {
     Stop,
     /// Running and wanted: tell it to read the settings again (a city or the reserved space may have changed).
     Reload,
+    Shortcut(&'static str),
     Nothing,
 }
 
@@ -631,6 +638,9 @@ mod tests {
 
     #[test]
     fn messages_are_understood_and_unknown_ones_are_harmless() {
+        assert_eq!(parse_command("shortcut-status"), Command::Shortcut("status"));
+        assert_eq!(parse_command("shortcut-stop"), Command::Shortcut("stop"));
+        assert_eq!(parse_command("shortcut-authorize extra"), Command::Nothing);
         assert_eq!(parse_command("stop"), Command::Stop);
         assert_eq!(parse_command("stop\r"), Command::Stop);
         assert_eq!(parse_command("  reload "), Command::Reload);

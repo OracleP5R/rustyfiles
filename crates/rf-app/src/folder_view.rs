@@ -349,13 +349,42 @@ pub(crate) fn item_tip_card(
     media: &[(&'static str, String)],
     git: Option<rf_win::git::FileState>,
     p: &Palette,
+    window: &Window,
+    card_w: f32,
 ) -> AnyElement {
     // the name uses the same right to left display helper as the rows so a Persian name keeps its extension on the right (issue 3528)
+    // A long right-to-left name is split into lines here, as a grid tile does: wrapped by GPUI, its lines came out in the
+    // wrong order, the end of the name on the first row (issue 3462). The card gives the title at most three lines
+    // (`estimate_card_size`), so the split takes three too, measured at the title's own text size.
+    let name = entry.shown();
+    let title_text = if crate::rtl::has_rtl(name) {
+        let style = window.text_style();
+        let width = |s: &str| {
+            let text: SharedString = s.to_string().into();
+            let run = style.to_run(text.len());
+            window.text_system().shape_line(text, px(14.), &[run], None).width
+        };
+        // the card's content is the window width less padding and border (22 px, see the caller), then the dot and its gap
+        let lines = rtl_lines(name, px(card_w - 38.), 3, &width);
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text)
+            .text_right()
+            .children(lines.into_iter().map(|line| {
+                div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(&line))
+            }))
+            .into_any_element()
+    } else {
+        div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(name)).into_any_element()
+    };
     let title = h_flex()
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(entry.shown())));
+        .child(title_text);
     let Some(path) = path else {
         return title.into_any_element();
     };
@@ -920,6 +949,12 @@ fn heat_column(s: &crate::settings::Settings) -> bool {
 /// the free width. Pure.
 fn location_width_now(live: Option<f32>, stored: u16, automatic: f32) -> f32 {
     live.or_else(|| (stored > 0).then(|| f32::from(stored))).unwrap_or(automatic)
+}
+
+/// The Location column's fitted width: the widest folder path shown plus the cell padding and a little air, kept inside the range
+/// its divider can be dragged to (issue 3738). Pure.
+fn location_fit_width(widest: f32) -> u16 {
+    (widest + 16. + 12.).round().clamp(70., 1000.) as u16
 }
 
 /// Drag payload of a details-header column edge.
@@ -1624,6 +1659,9 @@ pub struct FolderView {
     photo_aspect_gen: u32,
     /// The Month grouping was put on by the Photos layout (so leaving it takes it off again; one the user chose stays).
     photo_group: bool,
+    /// The user turned grouping off in Photos (issue 3848): entering Photos again must not put Month back.
+    /// Kept in the remembered layout, so a new tab and the next start keep the choice too.
+    photo_group_off: bool,
     /// The Name column's width while a divider is dragged (`NAME_COL`), before it is saved.
     name_live: Option<f32>,
     /// The Location column's width while its divider is dragged (`LOCATION_COL`), before it is saved.
@@ -2142,6 +2180,7 @@ impl FolderView {
             photo_aspects: HashMap::new(),
             photo_aspect_gen: 0,
             photo_group: false,
+            photo_group_off: false,
             name_live: None,
             location_live: None,
             h_off: 0.,
@@ -2941,12 +2980,19 @@ impl FolderView {
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
         }
-        // the columns pass the window's width with no bar to scroll through them (issue 3572)
+        // the columns pass the window's width with no bar to scroll through them (issue 3572). Hover reveals it as well as scrolling:
+        // clicking a file in the last column keeps the same columns and offset, so no scroll shows the bar again, and after it faded
+        // there was nothing to drag back to the parent columns (reported on 1.3.1-beta.1).
         div()
             .relative()
             .size_full()
             .child(strip)
-            .child(Scrollbar::horizontal(&self.col_scroll).id("columns-hscrollbar").mode(scrollbar_mode()))
+            .child(
+                Scrollbar::horizontal(&self.col_scroll).id("columns-hscrollbar").mode(match scrollbar_mode() {
+                    ScrollbarMode::Always => ScrollbarMode::Always,
+                    _ => ScrollbarMode::Hover,
+                }),
+            )
             .into_any_element()
     }
 
@@ -4760,6 +4806,14 @@ impl FolderView {
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
         self.props_drop_group();
         self.group = g;
+        // a grouping chosen in Photos is the user's own (issue 3848): None stays off on the way back in,
+        // and a Month picked by hand is no longer the one Photos put on, so leaving Photos keeps it
+        if self.photos() {
+            self.photo_group_off = g == GroupBy::None;
+            if g != GroupBy::None {
+                self.photo_group = false;
+            }
+        }
         self.collapsed.clear();
         if g == GroupBy::Tag {
             self.refresh_tag_snap(cx);
@@ -4796,6 +4850,7 @@ impl FolderView {
             // change while the folder loads) must not erase it from the file (issue 2650)
             sort_property: property_sort.map(|(name, _)| name).or_else(|| self.pending_layout_properties.as_ref().and_then(|(sort, _)| sort.clone())),
             group_property: self.props.stored_group().or_else(|| self.pending_layout_properties.as_ref().and_then(|(_, group)| group.clone())),
+            photo_group_off: self.photo_group_off,
         }
     }
 
@@ -5014,6 +5069,7 @@ impl FolderView {
         self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
         self.group = GroupBy::from_index(l.group);
         self.photo_group = false;
+        self.photo_group_off = l.photo_group_off;
         self.collapsed.clear();
         if self.group == GroupBy::Tag {
             self.refresh_tag_snap(cx);
@@ -5063,6 +5119,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                         then: if grid { SortThen::from_list(s.default_sort, &s.default_sort_then) } else { SortThen::NONE },
                         sort_property: None,
                         group_property: None,
+                        photo_group_off: false,
                     },
                     false,
                 )
@@ -5086,6 +5143,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     then: SortThen::from_list(s.default_sort, &s.default_sort_then),
                     sort_property: None,
                     group_property: None,
+                    photo_group_off: false,
                 },
                 s.default_view == crate::settings::DefaultView::Adaptive,
             ),
@@ -6011,8 +6069,9 @@ impl FolderView {
             let was_photos = self.photos();
             self.view_mode = m;
             self.grid_style = style;
-            // Photos groups by month (the headers are its months); what it put on it takes off again on leaving, one the user chose stays
-            if self.photos() && self.group == GroupBy::None {
+            // Photos groups by month (the headers are its months); what it put on it takes off again on leaving, one the user chose stays.
+            // A None the user chose in Photos stays None (issue 3848): it is not the same as never having chosen.
+            if self.photos() && self.group == GroupBy::None && !self.photo_group_off {
                 self.group = GroupBy::Month;
                 self.photo_group = true;
                 self.rebuild_visible();
@@ -9180,7 +9239,7 @@ impl FolderView {
                             if ix == NAME_COL {
                                 this.fit_name_col(window, cx);
                             } else {
-                                this.reset_col_width(ix, cx);
+                                this.reset_col_width(ix, window, cx);
                             }
                             return;
                         }
@@ -9404,35 +9463,71 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The Location column fitted to the folder paths shown (issue 3738): resetting it to the automatic share of the free width
+    /// never fitted its content, because that share is not measured from the paths and the column is not in the measured set the
+    /// other columns use (`auto_cols.rs`).
+    fn fit_location_col(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.col_drag = None;
+        self.location_live = None;
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        // (the longest paths by their letters: measuring every one of 100 000 would hold the frame, as in `fit_name_col`)
+        let mut paths: Vec<String> = self.visible.iter().filter_map(|&i| self.parent_of(i)).map(|d| d.to_string_lossy().into_owned()).collect();
+        // the header word itself must stay whole when every path shown is short
+        paths.push(t!("Konum").to_string());
+        paths.sort();
+        paths.dedup();
+        paths.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+        let widest = paths
+            .iter()
+            .take(400)
+            .map(|n| f32::from(window.text_system().layout_line(n.as_str(), size, &[style.to_run(n.len())], None).width))
+            .fold(0., f32::max);
+        self.update_cols(cx, |c| c.location_width = location_fit_width(widest));
+        cx.notify();
+    }
+
     /// Every column fitted at once (discussion 906, "Size all columns to fit", as Explorer's header menu has it): the Name column to
-    /// the longest name, the others to their stock width, which for most of them is "as wide as the content" (`auto_cols.rs`).
+    /// the longest name, the Location column to the longest folder path, the others to their stock width, which for most of them is
+    /// "as wide as the content" (`auto_cols.rs`).
     fn fit_all_cols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.col_live = None;
         self.location_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
+        let search = self.is_search();
         let d = crate::settings::ColumnPrefs::default();
         self.update_cols(cx, |c| {
             c.widths = d.widths;
             c.extra_widths = d.extra_widths;
             c.git_widths = d.git_widths;
-            c.location_width = d.location_width;
+            if !search {
+                c.location_width = d.location_width;
+            }
             c.modified_age_width = d.modified_age_width;
         });
         self.fit_name_col(window, cx);
+        if search {
+            self.fit_location_col(window, cx);
+        }
     }
 
-    /// The column at `ix` gets its stock width again, which for most columns means "as wide as its content" (`auto_cols.rs`).
-    fn reset_col_width(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// The column at `ix` gets its stock width again, which for most columns means "as wide as its content" (`auto_cols.rs`). The
+    /// Location column is measured from the folder paths shown instead (issue 3738).
+    fn reset_col_width(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.col_drag = None;
         self.col_live = None;
         self.col_dragged = 0;
         self.col_save_gen += 1;
         if ix == LOCATION_COL {
-            // back to sharing the free width with the Name column
-            self.location_live = None;
-            self.update_cols(cx, |c| c.location_width = 0);
-            cx.notify();
+            if self.is_search() {
+                self.fit_location_col(window, cx);
+            } else {
+                // back to sharing the free width with the Name column
+                self.location_live = None;
+                self.update_cols(cx, |c| c.location_width = 0);
+                cx.notify();
+            }
             return;
         }
         let d = crate::settings::ColumnPrefs::default();
@@ -11915,13 +12010,18 @@ mod tile_tests {
 
     #[test]
     fn the_location_column_keeps_the_width_it_was_dragged_to() {
-        use super::location_width_now;
+        use super::{location_fit_width, location_width_now};
         // issue 2417: no drag yet, so the automatic share of the free width holds
         assert_eq!(location_width_now(None, 0, 300.), 300.);
         // a width the user dragged it to holds over the automatic share
         assert_eq!(location_width_now(None, 420, 300.), 420.);
         // while the divider is in the hand the live width wins over both
         assert_eq!(location_width_now(Some(250.), 420, 300.), 250.);
+        // issue 3738: fitting adds the cell padding and a little air to the widest path shown
+        assert_eq!(location_fit_width(200.), 228);
+        // and stays inside the range the divider can be dragged to
+        assert_eq!(location_fit_width(0.), 70);
+        assert_eq!(location_fit_width(2000.), 1000);
     }
 
     #[test]
@@ -14956,5 +15056,14 @@ mod rtl_lines_tests {
         let stuck = rtl_lines("اب ابجدهوزحطيكلمنسعفص جد", px(100.), 4, &width);
         assert_eq!(stuck.len(), 2, "{stuck:?}");
         assert_eq!(stuck[0], "اب");
+    }
+
+    /// Issue 3462: the hover card gives a long right-to-left name three lines, in reading order, the
+    /// beginning of the name on the first row (GPUI's own wrapping put the end there).
+    #[test]
+    fn a_hover_card_name_keeps_its_lines_in_reading_order() {
+        let width = |s: &str| px(10. * s.chars().count() as f32);
+        let name = "اب جد هوز حطي كلمن سعفص قرشت";
+        assert_eq!(rtl_lines(name, px(100.), 3, &width), ["اب جد هوز", "حطي كلمن", "سعفص قرشت"]);
     }
 }

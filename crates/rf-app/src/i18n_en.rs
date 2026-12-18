@@ -1,6 +1,13 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Başlangıçta kısayol izni iste", "Ask for shortcut authorization at startup"),
+    ("Simge açıkken her Dock başlangıcında beş dakikalık destek için yönetici onayı iste. Win, Win+S, Win+E ve Alt+Tab.", "When the icon is enabled, request administrator approval at each Dock startup for five minutes of support. Win, Win+S, Win+E and Alt+Tab."),
+    ("Kısayolları yetkilendir", "Authorize shortcuts"),
+    ("Desteği durdur", "Stop support"),
+    ("Kalan süre", "Time remaining"),
+    ("Kaydı aç/kapat", "Toggle trace"),
+    ("Kaydı dışa aktar", "Export trace"),
     ("Klavye uyumluluğu ve tanılama simgesi", "Keyboard compatibility and diagnostics icon"),
     ("Sol tık: 10 dakikalık yerel kayıt. Orta tık: yönetici onayıyla 5 dakikalık kısayol desteğini başlat veya durdur. Sağ tık: kaydı masaüstüne aktar. Bu ayarı kapatmak ikisini de durdurur.", "Left-click: toggle a 10-minute local trace. Middle-click: start or stop five minutes of shortcut support with administrator approval. Right-click: export the trace to Desktop. Turning this setting off stops both."),
     ("El feneri", "Flashlight"),
@@ -9,7 +16,6 @@ pub const EN: &[(&str, &str)] = &[
     ("El feneri açıkken yalnızca seçilen adları göster.", "Only show selected names when Flashlight is on."),
     ("Çift tıklayarak gizle", "Double-click to hide"),
     ("El feneri açıkken boş alana çift tıklayarak simgeleri gizle veya geri getir.", "Double-click empty space to hide or restore icons when Flashlight is on."),
-    ("Kısayol oklarını gizle", "Hide shortcut arrows"),
     ("Yalnızca masaüstündeki kısayol rozetlerini kaldır.", "Remove only the shortcut badges on the desktop."),
     ("Boştaki opaklık", "Idle opacity"),
     ("İmleçten uzaktaki simgeler.", "Icons far from the pointer."),

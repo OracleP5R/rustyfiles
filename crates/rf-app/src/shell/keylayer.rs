@@ -611,7 +611,30 @@ impl Drop for StartDiagnostic {
     }
 }
 
-fn controls(host: &mut KeysHost, visible: bool) {
+pub(crate) fn shortcut_action(action: &str, cx: &mut App) {
+    use rf_win::shortcut_trial::{self, State};
+    if !cx.has_global::<KeysHost>() || !cx.global::<KeysHost>().controls_visible {
+        rf_win::tray::notify("RustyFiles", "Enable the Dock keyboard integration and controls first.");
+        return;
+    }
+    let host = cx.global_mut::<KeysHost>();
+    match action {
+        "stop" => shortcut_trial::stop(),
+        "authorize" if !matches!(shortcut_trial::state(), State::Active | State::Waiting) => {
+            handle_control(host, Some(rf_win::tray::TraceAction::Trial), false);
+        }
+        "trace" => handle_control(host, Some(rf_win::tray::TraceAction::Toggle), false),
+        "export" => handle_control(host, Some(rf_win::tray::TraceAction::Export), false),
+        _ => {
+            let state = shortcut_trial::state();
+            let seconds = shortcut_trial::remaining_seconds();
+            let trace = host.diagnostic.as_ref().map_or(0, |d| 600u64.saturating_sub(d.since.elapsed().as_secs()));
+            rf_win::tray::notify("RustyFiles", &format!("Shortcuts: {state:?} ({seconds}s) · Trace: {trace}s"));
+        }
+    }
+}
+
+fn controls(host: &mut KeysHost, visible: bool, prompt: bool) {
     use rf_win::tray::TraceAction;
     use rf_win::shortcut_trial::{self, State};
     if visible != host.controls_visible {
@@ -624,9 +647,20 @@ fn controls(host: &mut KeysHost, visible: bool) {
         }
         rf_win::tray::diagnostic_icon(visible.then_some(false));
     }
+    static FIRST_BEAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    let startup = FIRST_BEAT.swap(false, std::sync::atomic::Ordering::Relaxed);
     if !visible { return; }
+    if startup && prompt && !host.log_only {
+        handle_control(host, Some(TraceAction::Trial), false);
+    }
     let expired = host.diagnostic.as_ref().is_some_and(|d| d.since.elapsed() >= Duration::from_secs(600));
     let action = if expired { Some(TraceAction::Toggle) } else { rf_win::tray::diagnostic_action() };
+    handle_control(host, action, expired);
+}
+
+fn handle_control(host: &mut KeysHost, action: Option<rf_win::tray::TraceAction>, expired: bool) {
+    use rf_win::tray::TraceAction;
+    use rf_win::shortcut_trial::{self, State};
     match action {
         Some(TraceAction::Trial) => {
             if host.log_only || !host.service.installed() {
@@ -910,10 +944,11 @@ fn beat_once(cx: &mut App) -> bool {
         crate::dock::is_fullscreen(cx) && rf_win::dock::fullscreen::exclusive_d3d(),
         super::live::current(),
     );
+    let prompt = cx.try_global::<Settings>().is_some_and(|s| s.dock_shortcut_prompt);
     let visible = cx.try_global::<Settings>().is_some_and(|s| s.dock_shortcut_controls);
     let dock_start = cx.global::<KeysHost>().diagnostic.as_ref().and_then(|_| crate::dock::open_start_hwnd(cx));
     let host = cx.global_mut::<KeysHost>();
-    if ROLE.get() == Some(&Role::Dock) { controls(host, visible); }
+    if ROLE.get() == Some(&Role::Dock) { controls(host, visible, prompt); }
     let beat = host.service.heartbeat(fullscreen);
     if let Some(session) = &mut host.diagnostic {
         if session.launcher.report(dock_start).is_some() {
