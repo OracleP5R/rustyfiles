@@ -14,6 +14,7 @@
 //! lose what the first one wrote. They are on the desktop's own right-click menu, and the page says so.
 
 use gpui_kit::assets::IconName as L;
+use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use rf_core::desktop::virtuals::{IconChoice, VirtualKind};
 
@@ -48,8 +49,28 @@ pub(crate) enum Control {
     Choice(fn(&Settings) -> IconChoice, fn(&mut Settings, IconChoice)),
     /// A corner radius in logical px, one of [`RADII`].
     Radius(fn(&Settings) -> u8, fn(&mut Settings, u8)),
+    Number(Range, &'static str, fn(&Settings) -> u16, fn(&mut Settings, u16)),
     /// On or off.
     Switch(fn(&Settings) -> bool, fn(&mut Settings, bool)),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Range {
+    id: usize,
+    min: u16,
+    step: u16,
+    max: u8,
+}
+
+impl Range {
+    fn value(self, position: u8) -> u16 {
+        self.min + u16::from(position.min(self.max)) * self.step
+    }
+
+    fn position(self, value: u16) -> u8 {
+        let delta = value.min(self.value(self.max)).saturating_sub(self.min);
+        ((delta + self.step / 2) / self.step) as u8
+    }
 }
 
 /// The radii the wallpaper's corners can have (0: square).
@@ -158,6 +179,46 @@ pub(crate) fn entries() -> Vec<Entry> {
             None,
             Control::Switch(|s| s.desktop_live_wallpaper, |s, v| s.desktop_live_wallpaper = v),
         ),
+        e(
+            "desktop-flashlight", "desktop_flashlight", General, L::Layers,
+            t!("El feneri"), t!("İmlecin yakınındaki simgeleri aydınlat."), None,
+            Control::Switch(|s| s.desktop_flashlight, |s, v| s.desktop_flashlight = v),
+        ),
+        e(
+            "desktop-hide-labels", "desktop_hide_labels", General, L::Layers,
+            t!("Etiketleri gizle"), t!("El feneri açıkken yalnızca seçilen adları göster."), None,
+            Control::Switch(|s| s.desktop_hide_labels, |s, v| s.desktop_hide_labels = v),
+        ),
+        e(
+            "desktop-double-click", "desktop_double_click", General, L::Layers,
+            t!("Çift tıklayarak gizle"), t!("El feneri açıkken boş alana çift tıklayarak simgeleri gizle veya geri getir."), None,
+            Control::Switch(|s| s.desktop_double_click, |s, v| s.desktop_double_click = v),
+        ),
+        e(
+            "desktop-idle-alpha", "desktop_idle_alpha", General, L::Layers,
+            t!("Boştaki opaklık"), t!("İmleçten uzaktaki simgeler."), None,
+            Control::Number(Range { id: 60, min: 0, step: 1, max: 255 }, " / 255", |s| s.desktop_idle_alpha, |s, v| s.desktop_idle_alpha = v),
+        ),
+        e(
+            "desktop-active-alpha", "desktop_active_alpha", General, L::Layers,
+            t!("Etkin opaklık"), t!("İmlecin altındaki simgeler."), None,
+            Control::Number(Range { id: 61, min: 0, step: 1, max: 255 }, " / 255", |s| s.desktop_active_alpha, |s, v| s.desktop_active_alpha = v),
+        ),
+        e(
+            "desktop-light-radius", "desktop_light_radius", General, L::Layers,
+            t!("Işık yarıçapı"), t!("İmlecin çevresinde aydınlatılan alan."), None,
+            Control::Number(Range { id: 62, min: 10, step: 10, max: 199 }, " px", |s| s.desktop_light_radius, |s, v| s.desktop_light_radius = v),
+        ),
+        e(
+            "desktop-idle-ms", "desktop_idle_ms", General, L::Layers,
+            t!("Bekleme süresi"), t!("Son hareketten sonra kararmadan önce bekle."), None,
+            Control::Number(Range { id: 63, min: 0, step: 25, max: 200 }, " ms", |s| s.desktop_idle_ms, |s, v| s.desktop_idle_ms = v),
+        ),
+        e(
+            "desktop-fade-ms", "desktop_fade_ms", General, L::Layers,
+            t!("Kararma süresi"), t!("Boştaki opaklığa geçiş süresi."), None,
+            Control::Number(Range { id: 64, min: 0, step: 25, max: 200 }, " ms", |s| s.desktop_fade_ms, |s, v| s.desktop_fade_ms = v),
+        ),
         // A request that is taken once: see `Settings::desktop_copy_windows` (the desktop process clears it when it has copied).
         e(
             "desktop-copy-windows",
@@ -230,13 +291,13 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 // ---------------------------------------------------------------- the page
 
 /// The page: the intro, the lines that say whose is whose, then the sections.
-pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, mut cx: Option<&mut App>) -> Vec<AnyElement> {
     let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
     let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));
         for e in rows {
-            out.push(row(p, s, &e));
+            out.push(row(p, s, &e, cx.as_deref_mut()));
         }
         if sec == Section::Icons && !parts::runs(s, Part::Desktop) {
             out.push(div().pt_1().text_xs().text_color(p.text_secondary).child(kept_line()).into_any_element());
@@ -245,10 +306,35 @@ pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     out
 }
 
-fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
+fn row(p: &Palette, s: &Settings, e: &Entry, cx: Option<&mut App>) -> AnyElement {
     // (the choices are only settings: they are saved before the desktop runs, so the row is usable with the dock off)
     let control = match e.control {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
+        Control::Number(range, unit, get, set) => {
+            use crate::settings_view::{SliderSpec, hg_focus, slider_dragged, slider_for, slider_frozen};
+            let pos = range.position(get(s));
+            let track = if let Some(cx) = cx {
+                let spec = SliderSpec {
+                    id: range.id,
+                    max: range.max,
+                    big: 10,
+                    get: std::rc::Rc::new(move |cx| range.position(get(cx.global::<Settings>()))),
+                    apply: std::rc::Rc::new(move |pos, cx| {
+                        let value = range.value(pos);
+                        if get(cx.global::<Settings>()) != value {
+                            crate::settings::update_live(cx, |s| set(s, value));
+                        }
+                    }),
+                    release: None,
+                };
+                slider_for(spec, p, pos, hg_focus(cx, range.id), slider_dragged(cx, range.id))
+            } else {
+                slider_frozen(p, pos, range.max)
+            };
+            h_flex().gap_2().items_center().child(track)
+                .child(div().w(px(76.)).text_right().text_sm().text_color(p.text_secondary).child(format!("{}{unit}", get(s))))
+                .into_any_element()
+        }
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
     };
@@ -320,7 +406,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_flashlight", "desktop_hide_labels", "desktop_double_click", "desktop_idle_alpha", "desktop_active_alpha", "desktop_light_radius", "desktop_idle_ms", "desktop_fade_ms", "desktop_copy_windows"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -356,6 +442,7 @@ mod tests {
             let mut s = Settings::default();
             match e.control {
                 Control::Choice(_, set) => set(&mut s, IconChoice::Hide),
+                Control::Number(_, _, _, set) => set(&mut s, 32),
                 Control::Radius(_, set) => set(&mut s, 12),
                 Control::Switch(get, set) => {
                     let now = get(&s);
@@ -378,6 +465,13 @@ mod tests {
         for e in entries() {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
+                Control::Number(range, _, get, _) => {
+                    assert_eq!(range.value(range.position(get(&d))), get(&d));
+                    for pos in 0..=range.max {
+                        assert_eq!(range.position(range.value(pos)), pos);
+                    }
+                    assert_eq!(range.position(u16::MAX), range.max);
+                }
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
                 Control::Switch(get, _) => assert!(!get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
             }
@@ -401,10 +495,10 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_comes_with_the_dock_unless_windows_own_is_kept_and_every_other_choice_is_a_dropdown() {
-        // three switches: "use Windows' own desktop", live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
+    fn the_desktop_switches_leave_other_dock_parts_alone() {
+        // Original switches: "use Windows' own desktop", live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
         let switches: Vec<Entry> = entries().into_iter().filter(|e| matches!(e.control, Control::Switch(..))).collect();
-        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_flashlight", "desktop_hide_labels", "desktop_double_click", "desktop_copy_windows"]);
         assert_eq!(entries()[0].field, "shell_desktop_cover", "first on the page: it decides whether the rest does anything");
         // the desktop runs with the dock and stops with it
         let on = Settings { dock_enabled: true, ..Default::default() };

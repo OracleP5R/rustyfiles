@@ -254,6 +254,17 @@ impl DesktopView {
         if !additive {
             self.sel.clear();
         }
+        let settings = cx.global::<crate::settings::Settings>();
+        if !additive && ev.click_count == 2 && settings.desktop_flashlight && settings.desktop_double_click {
+            let hidden = !self.light_hidden;
+            self.light_hidden = hidden;
+            self.peers.clone().for_others(cx.entity_id(), cx, |v, cx| {
+                v.light_hidden = hidden;
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
         let pt = self.map.to_canvas(f32::from(ev.position.x), f32::from(ev.position.y));
         self.band = Some(Band { start: pt, cur: pt, base: self.sel.selected.clone(), additive });
         cx.notify();
@@ -280,6 +291,7 @@ impl DesktopView {
     /// The window-level mouse move: the rubber band grows, a press becomes a drag, a drag follows the pointer.
     pub(super) fn on_pointer_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pt = self.map.to_canvas(f32::from(ev.position.x), f32::from(ev.position.y));
+        self.reveal(pt, cx);
         let left = ev.pressed_button == Some(MouseButton::Left);
         if !left {
             self.cancel_pointer(cx);
@@ -472,6 +484,7 @@ impl DesktopView {
 
     pub(super) fn on_external_move(&mut self, ev: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
         let pt = self.map.to_canvas(f32::from(ev.event.position.x), f32::from(ev.event.position.y));
+        self.reveal(pt, cx);
         self.ext_hover = Some(pt);
         if let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) {
             let paths: Vec<PathBuf> = ev.drag(cx).paths().to_vec();

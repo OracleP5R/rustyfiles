@@ -1,6 +1,22 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("El feneri", "Flashlight"),
+    ("İmlecin yakınındaki simgeleri aydınlat.", "Light up icons near the pointer."),
+    ("Etiketleri gizle", "Hide labels"),
+    ("El feneri açıkken yalnızca seçilen adları göster.", "Only show selected names when Flashlight is on."),
+    ("Çift tıklayarak gizle", "Double-click to hide"),
+    ("El feneri açıkken boş alana çift tıklayarak simgeleri gizle veya geri getir.", "Double-click empty space to hide or restore icons when Flashlight is on."),
+    ("Boştaki opaklık", "Idle opacity"),
+    ("İmleçten uzaktaki simgeler.", "Icons far from the pointer."),
+    ("Etkin opaklık", "Active opacity"),
+    ("İmlecin altındaki simgeler.", "Icons under the pointer."),
+    ("Işık yarıçapı", "Spotlight radius"),
+    ("İmlecin çevresinde aydınlatılan alan.", "Area lit around the pointer."),
+    ("Bekleme süresi", "Idle delay"),
+    ("Son hareketten sonra kararmadan önce bekle.", "Wait after the last movement before fading."),
+    ("Kararma süresi", "Fade duration"),
+    ("Boştaki opaklığa geçiş süresi.", "Time to reach idle opacity."),
     ("Yapıştırılan resmin biçimi", "Format of the pasted picture"),
     ("Panodaki resim dosya olarak yapıştırıldığında kaydedileceği biçim. PNG kayıpsız; JPG ve WebP daha küçük dosya verir.", "The format a picture from the clipboard is saved in when it is pasted as a file. PNG is lossless; JPG and WebP give smaller files."),
     ("Sistem özniteliği", "System attribute"),

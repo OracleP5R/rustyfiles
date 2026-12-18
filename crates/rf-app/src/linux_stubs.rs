@@ -195,7 +195,7 @@ pub mod snip {
 pub mod desktop_page {
     use gpui_kit::*;
     pub fn entries() -> Vec<()> { Vec::new() }
-    pub fn page(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
+    pub fn page(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: Option<&mut App>) -> Vec<AnyElement> { Vec::new() }
 }
 
 pub mod dock_page {
