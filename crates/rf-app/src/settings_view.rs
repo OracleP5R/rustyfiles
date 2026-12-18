@@ -5316,16 +5316,26 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
 #[cfg(windows)]
 fn extra_keys_card(p: &Palette, s: &Settings) -> AnyElement {
     use rf_win::extra_keys::KEYS;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static SELECTED: AtomicUsize = AtomicUsize::new(0);
-    let selected = SELECTED.load(Ordering::Relaxed);
+    #[derive(Default)]
+    struct Draft { index: usize, action: Option<String>, detecting: bool, missed: bool }
+    thread_local! { static DRAFT: std::cell::RefCell<Draft> = Default::default(); }
+    fn choose(index: usize) { DRAFT.with(|d| *d.borrow_mut() = Draft { index, ..Default::default() }); }
+    fn stage(index: usize, value: String, cx: &mut App) {
+        choose(index);
+        DRAFT.with(|d| d.borrow_mut().action = Some(value));
+        cx.refresh_windows();
+    }
+    let (selected, pending, detecting, missed) = DRAFT.with(|d| {
+        let d = d.borrow();
+        (d.index, d.action.clone(), d.detecting, d.missed)
+    });
     let (vk, name) = KEYS[selected];
     let mappings = s.extra_keys.clone();
     let key = select_box("extra-key", p, name, move |_| {
         KEYS.iter().enumerate().map(|(i, &(code, label))| {
             let label = if mappings.contains_key(&code.to_string()) { format!("{label} •") } else { label.to_owned() };
             Choice::new(label, i == selected, move |window, cx| {
-                SELECTED.store(i, Ordering::Relaxed);
+                choose(i);
                 window.refresh();
                 cx.refresh_windows();
             })
@@ -5333,7 +5343,7 @@ fn extra_keys_card(p: &Palette, s: &Settings) -> AnyElement {
     });
     let options = [("", "Windows default"), ("task", "Task Manager"), ("browser", "Default browser"),
         ("files", "RustyFiles"), ("search", "Quick search"), ("app:", "Open application…"), ("keys:", "Keyboard sequence…")];
-    let current = s.extra_keys.get(&vk.to_string()).cloned().unwrap_or_default();
+    let current = pending.clone().or_else(|| s.extra_keys.get(&vk.to_string()).cloned()).unwrap_or_default();
     let label = options.iter().find(|(id, _)| current.split_once(':').map_or(current == *id, |(prefix, _)| id.strip_suffix(':') == Some(prefix))).map_or("Windows default", |o| o.1);
     let detail = current.split_once(':').map(|(_, value)| value.to_string());
     let action = select_box("extra-action", p, label, move |_| {
@@ -5341,31 +5351,65 @@ fn extra_keys_card(p: &Palette, s: &Settings) -> AnyElement {
             let initial = current.strip_prefix(id).unwrap_or_default().to_string();
             Choice::new(title, title == label, move |window, cx| {
                 if !id.ends_with(':') {
-                    settings::update(cx, |s| {
-                        if id.is_empty() { s.extra_keys.remove(&vk.to_string()); }
-                        else { s.extra_keys.insert(vk.to_string(), id.to_string()); }
-                    });
+                    stage(selected, id.to_owned(), cx);
                     return;
                 }
                 let app = id == "app:";
                 let hint = if app { r"C:\Program Files\Example\App.exe" } else { "Ctrl+Shift+T, Ctrl+L" };
                 crate::prompt::show(title, Some(if app { "Enter the full path to an executable, without arguments." } else { "Enter up to eight shortcuts separated by commas. Each needs Ctrl, Alt, Shift or Win." }.to_owned()),
                     Some((initial.clone(), hint.to_owned())), vec![
-                        crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                        crate::prompt::Button::new("Use action", crate::prompt::Kind::Primary, move |text, _, cx| {
                             let input = text.unwrap_or_default();
                             let value = input.trim().trim_matches('"');
                             if app && !crate::dock::actions::valid_extra_app(value) { return Err("Choose an existing .exe file with an absolute path.".into()); }
                             if !app && rf_win::extra_keys::sequence(value).is_none() { return Err("Invalid shortcut sequence. Example: Ctrl+A, Ctrl+C".into()); }
-                            settings::update(cx, |s| { s.extra_keys.insert(vk.to_string(), format!("{id}{value}")); });
+                            stage(selected, format!("{id}{value}"), cx);
                             Ok(())
                         }), crate::prompt::Button::cancel(),
                     ], window, cx);
             })
         }).collect()
     });
-    let controls = h_flex().gap_2().flex_wrap().child(key).child(action);
-    let desc = detail.unwrap_or_else(|| "Requires the Dock. Select a key, then an action. • marks assigned keys. Choose Windows default to remove a mapping.".to_owned());
-    card(p, L::Keyboard, "Extra keyboard keys", Some(&desc), controls.into_any_element())
+    let detect = button("extra-detect", p, if detecting { "Press a key…" } else { "Detect" }, move |window, cx| {
+        if detecting { return; }
+        let owner = crate::look::window::hwnd_of(window);
+        DRAFT.with(|d| d.borrow_mut().detecting = true);
+        cx.refresh_windows();
+        cx.spawn(async move |cx| {
+            let found = cx.background_executor().spawn(async move { rf_win::extra_keys::detect(owner) }).await;
+            cx.update(|cx| {
+                if !DRAFT.with(|d| d.borrow().detecting) { return; }
+                if let Some(i) = found { choose(i); } else {
+                    DRAFT.with(|d| { let mut d = d.borrow_mut(); d.detecting = false; d.missed = true; });
+                }
+                cx.refresh_windows();
+            });
+        }).detach();
+    });
+    let save = button("extra-save", p, "Save", move |_, cx| {
+        let Some(value) = pending.clone() else { return };
+        choose(selected);
+        settings::update(cx, |s| {
+            if value.is_empty() { s.extra_keys.remove(&vk.to_string()); }
+            else { s.extra_keys.insert(vk.to_string(), value); }
+        });
+    });
+    let desc = if detecting { "Press a supported key within 10 seconds. Its normal action may also run." }
+        else if missed { "No supported key detected. Try the list or hold the key slightly longer." }
+        else { detail.as_deref().unwrap_or("Choose or detect a key, select an action, then Save. Requires the Dock.") };
+    let mut list = v_flex().gap_2().child(card(p, L::Keyboard, "Extra keyboard keys", Some(desc),
+        h_flex().gap_2().flex_wrap().child(key).child(detect).child(action).child(save).into_any_element()));
+    for (i, &(code, title)) in KEYS.iter().enumerate() {
+        let Some(value) = s.extra_keys.get(&code.to_string()) else { continue };
+        let text = options.iter().find(|(id, _)| value.as_str() == *id).map_or_else(|| value.split_once(':').map_or(value.as_str(), |(_, v)| v), |o| o.1);
+        let edit = button(("extra-edit", i), p, "Edit", move |_, cx| { choose(i); cx.refresh_windows(); });
+        let remove = button(("extra-remove", i), p, "Remove", move |_, cx| {
+            if selected == i { choose(i); }
+            settings::update(cx, |s| { s.extra_keys.remove(&code.to_string()); });
+        });
+        list = list.child(card(p, L::Keyboard, title, Some(text), h_flex().gap_2().child(edit).child(remove).into_any_element()));
+    }
+    list.into_any_element()
 }
 
 fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
