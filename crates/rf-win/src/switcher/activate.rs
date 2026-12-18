@@ -107,6 +107,17 @@ pub fn activate(ops: &mut dyn ActivateOps, hwnd: isize) -> Outcome {
     Outcome::Flashed
 }
 
+/// A keyboard choice from an elevated application may leave that application
+/// in front after teardown. Never compete with another foreground change.
+pub fn retry_choice(ops: &mut dyn ActivateOps, target: isize, origin: isize) -> bool {
+    if origin == 0 || target == origin || !ops.exists(target) || ops.root_of(target) == origin
+        || ops.is_cloaked(target) || ops.foreground_root() != origin {
+        return false;
+    }
+    ops.switch_to(target);
+    true
+}
+
 /// The real calls.
 pub struct Win32Ops;
 
@@ -260,6 +271,16 @@ mod tests {
         fn flash(&mut self, hwnd: isize) {
             self.calls.push(format!("flash {hwnd}"));
         }
+    }
+
+    #[test]
+    fn retry_only_if_original_window_is_still_in_front() {
+        let mut f = Fake { exists: true, front: 7, ..Default::default() };
+        assert!(!retry_choice(&mut f, 8, 9));
+        assert!(!retry_choice(&mut f, 7, 7));
+        assert!(retry_choice(&mut f, 8, 7));
+        assert_eq!(f.front, 8);
+        assert!(!retry_choice(&mut f, 8, 7));
     }
 
     fn calls(f: &Fake) -> Vec<&str> {
