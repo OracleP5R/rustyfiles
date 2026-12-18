@@ -2,14 +2,14 @@
 
 pub const EN: &[(&str, &str)] = &[
     ("Başlangıçta kısayol izni iste", "Ask for shortcut authorization at startup"),
-    ("Simge açıkken her Dock başlangıcında beş dakikalık destek için yönetici onayı iste. Win, Win+S, Win+E ve Alt+Tab.", "When the icon is enabled, request administrator approval at each Dock startup for five minutes of support. Win, Win+S, Win+E and Alt+Tab."),
+    ("Simge açıkken her Dock başlangıcında oturum boyunca destek için yönetici onayı iste. Win, Win+S, Win+E ve Alt+Tab.", "When the icon is enabled, request administrator approval at each Dock startup for session-long support. Win, Win+S, Win+E and Alt+Tab."),
     ("Kısayolları yetkilendir", "Authorize shortcuts"),
     ("Desteği durdur", "Stop support"),
-    ("Kalan süre", "Time remaining"),
+    ("Kısayol durumu", "Shortcut status"),
     ("Kaydı aç/kapat", "Toggle trace"),
     ("Kaydı dışa aktar", "Export trace"),
     ("Klavye uyumluluğu ve tanılama simgesi", "Keyboard compatibility and diagnostics icon"),
-    ("Sol tık: 10 dakikalık yerel kayıt. Orta tık: yönetici onayıyla 5 dakikalık kısayol desteğini başlat veya durdur. Sağ tık: kaydı masaüstüne aktar. Bu ayarı kapatmak ikisini de durdurur.", "Left-click: toggle a 10-minute local trace. Middle-click: start or stop five minutes of shortcut support with administrator approval. Right-click: export the trace to Desktop. Turning this setting off stops both."),
+    ("Sol tık: 10 dakikalık yerel kayıt. Orta tık: yönetici onayıyla oturumluk kısayol desteğini başlat veya durdur. Sağ tık: kaydı masaüstüne aktar. Bu ayarı kapatmak ikisini de durdurur.", "Left-click: toggle a 10-minute local trace. Middle-click: start or stop session-long shortcut support with administrator approval. Right-click: export the trace to Desktop. Turning this setting off stops both."),
     ("El feneri", "Flashlight"),
     ("İmlecin yakınındaki simgeleri aydınlat.", "Light up icons near the pointer."),
     ("Etiketleri gizle", "Hide labels"),

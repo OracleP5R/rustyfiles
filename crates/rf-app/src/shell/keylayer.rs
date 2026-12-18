@@ -627,9 +627,8 @@ pub(crate) fn shortcut_action(action: &str, cx: &mut App) {
         "export" => handle_control(host, Some(rf_win::tray::TraceAction::Export), false),
         _ => {
             let state = shortcut_trial::state();
-            let seconds = shortcut_trial::remaining_seconds();
             let trace = host.diagnostic.as_ref().map_or(0, |d| 600u64.saturating_sub(d.since.elapsed().as_secs()));
-            rf_win::tray::notify("RustyFiles", &format!("Shortcuts: {state:?} ({seconds}s) · Trace: {trace}s"));
+            rf_win::tray::notify("RustyFiles", &format!("Shortcuts: {state:?} · Trace remaining: {trace}s"));
         }
     }
 }

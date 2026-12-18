@@ -220,3 +220,28 @@ mod tests {
         assert_eq!(tm, vec!["taskmgr".to_string()]);
     }
 }
+
+pub(crate) fn valid_extra_app(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    path.is_absolute() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) && path.is_file()
+}
+
+pub(super) fn extra_key(action: String) {
+    match action.as_str() {
+        "task" => open_task_manager(),
+        "files" => run_rustyfiles(vec![crate::workspace::WIN_E_ARG.to_string()]),
+        "search" => open_quick_search(),
+        other if other.starts_with("keys:") => {
+            if !rf_win::extra_keys::sequence(&other[5..]).is_some_and(|steps| rf_win::dock::triggers::send(&steps)) {
+                rf_win::tray::notify("RustyFiles", "The foreground window did not accept this shortcut.");
+            }
+        }
+        _ => rf_win::sta::run(move |_| {
+            let path = if action == "browser" { rf_win::extra_keys::browser() }
+                else { action.strip_prefix("app:").filter(|p| valid_extra_app(p)).map(std::path::PathBuf::from) };
+            if !path.is_some_and(|p| rf_win::shell::open(&p).is_ok()) {
+                rf_win::tray::notify("RustyFiles", "Couldn't open the assigned application.");
+            }
+        }),
+    }
+}

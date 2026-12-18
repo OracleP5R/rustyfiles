@@ -5313,11 +5313,68 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
     grid
 }
 
+#[cfg(windows)]
+fn extra_keys_card(p: &Palette, s: &Settings) -> AnyElement {
+    use rf_win::extra_keys::KEYS;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SELECTED: AtomicUsize = AtomicUsize::new(0);
+    let selected = SELECTED.load(Ordering::Relaxed);
+    let (vk, name) = KEYS[selected];
+    let mappings = s.extra_keys.clone();
+    let key = select_box("extra-key", p, name, move |_| {
+        KEYS.iter().enumerate().map(|(i, &(code, label))| {
+            let label = if mappings.contains_key(&code.to_string()) { format!("{label} •") } else { label.to_owned() };
+            Choice::new(label, i == selected, move |window, cx| {
+                SELECTED.store(i, Ordering::Relaxed);
+                window.refresh();
+                cx.refresh_windows();
+            })
+        }).collect()
+    });
+    let options = [("", "Windows default"), ("task", "Task Manager"), ("browser", "Default browser"),
+        ("files", "RustyFiles"), ("search", "Quick search"), ("app:", "Open application…"), ("keys:", "Keyboard sequence…")];
+    let current = s.extra_keys.get(&vk.to_string()).cloned().unwrap_or_default();
+    let label = options.iter().find(|(id, _)| current.split_once(':').map_or(current == *id, |(prefix, _)| id.strip_suffix(':') == Some(prefix))).map_or("Windows default", |o| o.1);
+    let detail = current.split_once(':').map(|(_, value)| value.to_string());
+    let action = select_box("extra-action", p, label, move |_| {
+        options.iter().map(|&(id, title)| {
+            let initial = current.strip_prefix(id).unwrap_or_default().to_string();
+            Choice::new(title, title == label, move |window, cx| {
+                if !id.ends_with(':') {
+                    settings::update(cx, |s| {
+                        if id.is_empty() { s.extra_keys.remove(&vk.to_string()); }
+                        else { s.extra_keys.insert(vk.to_string(), id.to_string()); }
+                    });
+                    return;
+                }
+                let app = id == "app:";
+                let hint = if app { r"C:\Program Files\Example\App.exe" } else { "Ctrl+Shift+T, Ctrl+L" };
+                crate::prompt::show(title, Some(if app { "Enter the full path to an executable, without arguments." } else { "Enter up to eight shortcuts separated by commas. Each needs Ctrl, Alt, Shift or Win." }.to_owned()),
+                    Some((initial.clone(), hint.to_owned())), vec![
+                        crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                            let input = text.unwrap_or_default();
+                            let value = input.trim().trim_matches('"');
+                            if app && !crate::dock::actions::valid_extra_app(value) { return Err("Choose an existing .exe file with an absolute path.".into()); }
+                            if !app && rf_win::extra_keys::sequence(value).is_none() { return Err("Invalid shortcut sequence. Example: Ctrl+A, Ctrl+C".into()); }
+                            settings::update(cx, |s| { s.extra_keys.insert(vk.to_string(), format!("{id}{value}")); });
+                            Ok(())
+                        }), crate::prompt::Button::cancel(),
+                    ], window, cx);
+            })
+        }).collect()
+    });
+    let controls = h_flex().gap_2().flex_wrap().child(key).child(action);
+    let desc = detail.unwrap_or_else(|| "Requires the Dock. Select a key, then an action. • marks assigned keys. Choose Windows default to remove a mapping.".to_owned());
+    card(p, L::Keyboard, "Extra keyboard keys", Some(&desc), controls.into_any_element())
+}
+
 fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let capturing = crate::keymap_editor::capturing(cx);
     let entries = crate::command_palette::shortcut_entries();
     let grid = shortcut_grid(p, entries, capturing.as_deref(), &|a| crate::keymap_editor::custom_keys(a, cx));
     vec![
+        #[cfg(windows)]
+        extra_keys_card(p, s),
         card(
             p,
             L::Clock,

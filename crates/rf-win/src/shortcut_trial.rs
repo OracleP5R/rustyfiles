@@ -1,4 +1,4 @@
-//! Opt-in five-minute shortcut trial. The elevated process has no file, launch,
+//! Opt-in Dock-session shortcut support. The elevated process has no file, launch,
 //! settings or shell command interface. It can only report fixed UI actions.
 use crate::winkey::{Combo, Deliver, KeyService, Posted, Shared};
 use crate::switcher::chord::Effect;
@@ -10,7 +10,6 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SendMess
 
 pub const ARG: &str = "--shortcut-trial";
 pub(crate) const MESSAGE: u32 = WM_APP + 24;
-const LIMIT: Duration = Duration::from_secs(300);
 const LIVE: usize = 16;
 const WIN: usize = 1;
 const ALT: usize = 2;
@@ -53,7 +52,7 @@ fn allowed(p: Posted, enabled: usize) -> bool {
 pub(crate) fn receive(cookie: usize, code: u32) -> isize {
     let mut lock = SESSION.lock();
     let Some(s) = lock.as_mut() else { return 0 };
-    if cookie != s.cookie || s.failed || s.started.elapsed() >= LIMIT || s.settings.stale() { return 0; }
+    if cookie != s.cookie || s.failed || s.settings.stale() { return 0; }
     let mut enabled = LIVE;
     if s.settings.win_on() {
         enabled |= WIN;
@@ -84,14 +83,9 @@ pub fn stop() {
     let _ = SESSION.lock().take();
 }
 
-pub fn remaining_seconds() -> u64 {
-    SESSION.lock().as_ref().filter(|s| !s.failed).map_or(0, |s| LIMIT.saturating_sub(s.started.elapsed()).as_secs())
-}
-
 pub fn state() -> State {
     let mut lock = SESSION.lock();
     let Some(s) = lock.as_mut() else { return State::Off };
-    if s.started.elapsed() >= LIMIT { *lock = None; return State::Off; }
     if s.last.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) ||
         (s.last.is_none() && s.started.elapsed() > Duration::from_secs(60)) { s.failed = true; }
     if s.failed { State::Failed } else if s.last.is_some() { State::Active } else { State::Waiting }
@@ -149,10 +143,9 @@ pub fn run() {
     let Some(path) = crate::tasklist::exe_of(pid) else { return };
     if crate::tasklist::exe_of(std::process::id()).as_ref() != Some(&path) { return; }
     let Some(_role) = crate::single_instance::announce_trial() else { exchange(target, cookie, u32::MAX); return };
-    let ok = unsafe { MessageBoxW(None, w!("Try RustyFiles Start, Search, Files and Alt+Tab shortcuts over administrator windows for up to five minutes? Middle-click the tray square to stop. Logging is separate. Authorization is not saved."),
-        w!("RustyFiles - administrator shortcut trial"), MB_OKCANCEL | MB_ICONINFORMATION) };
+    let ok = unsafe { MessageBoxW(None, w!("Enable RustyFiles Start, Search, Files and Alt+Tab shortcuts over administrator windows until stopped, Dock exit or sign-out? Middle-click the tray square to stop. Logging is separate. Authorization is not saved."),
+        w!("RustyFiles - administrator shortcuts"), MB_OKCANCEL | MB_ICONINFORMATION) };
     if ok != IDOK { exchange(target, cookie, u32::MAX); return; }
-    let started = Instant::now();
     let mut service = KeyService::system(Arc::new(move |p| {
         // Best effort only: Windows can decline foreground permission. Never
         // grant it globally or to a process supplied by a shortcut message.
@@ -164,7 +157,7 @@ pub fn run() {
     // Install only when an elevated application is actually in front.
     let mut last = Instant::now();
     let mut last_high = Instant::now();
-    while started.elapsed() < LIMIT {
+    loop {
         let mut owner = 0;
         unsafe { GetWindowThreadProcessId(HWND(target as *mut _), Some(&mut owner)); }
         if owner != pid { break; }
@@ -213,6 +206,11 @@ mod tests {
         assert_eq!(receive(17, 0), 0);
         shared.beat(false);
         assert_eq!(receive(18, 0), 0);
+        assert_ne!(receive(17, 0), 0);
+        if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(3600)) {
+            SESSION.lock().as_mut().unwrap().started = earlier;
+        }
+        assert_eq!(state(), State::Active);
         assert_ne!(receive(17, 0), 0);
         receive(17, Posted::WinCombo(Combo::Run).encode());
         receive(17, Posted::StartTap.encode());
