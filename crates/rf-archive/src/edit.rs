@@ -825,8 +825,8 @@ fn tar_copy<W: Write, R: Read>(
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
     use super::*;
+    use std::fs::File;
     use crate::{CompressOptions, Format, compress_with, extract_with, list_with};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -860,7 +860,7 @@ mod tests {
             }
             None => {
                 // tar.gz has no writer in the public API; build it directly
-                let enc = flate2::write::GzEncoder::new(fs::File::create(&arch).unwrap(), flate2::Compression::new(6));
+                let enc = flate2::write::GzEncoder::new(File::create(&arch).unwrap(), flate2::Compression::new(6));
                 let mut tb = tar::Builder::new(enc);
                 tb.append_dir_all("proje", &root).unwrap();
                 tb.into_inner().unwrap().finish().unwrap();
