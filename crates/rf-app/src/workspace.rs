@@ -3651,6 +3651,7 @@ impl Workspace {
         self.save_session(window, cx);
         Self::release_preview_host(window);
         if self.is_picker() || !crate::settings::animations() || rf_win::window::is_minimized(crate::look::window::hwnd_of(window)) {
+            if let Some(h) = Self::hwnd(window) { rf_win::window::hide(h); }
             return true;
         }
         // Keep the deferred close path, but leave the HWND at its original
