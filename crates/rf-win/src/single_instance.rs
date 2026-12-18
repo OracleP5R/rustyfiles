@@ -176,7 +176,7 @@ pub fn front_out_of_reach() -> bool {
 }
 
 /// Whether the process `pid` (this one for `None`) runs elevated: `None` when its token cannot be read.
-fn elevation_of(pid: Option<u32>) -> Option<bool> {
+pub(crate) fn elevation_of(pid: Option<u32>) -> Option<bool> {
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
     // SAFETY: plain queries; every handle opened here is closed here.

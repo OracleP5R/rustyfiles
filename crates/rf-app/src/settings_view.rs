@@ -5312,11 +5312,112 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
     grid
 }
 
+#[cfg(windows)]
+fn extra_keys_card(p: &Palette, s: &Settings) -> AnyElement {
+    use rf_win::extra_keys::KEYS;
+    #[derive(Default)]
+    struct Draft { index: usize, action: Option<String>, detecting: bool, missed: bool }
+    thread_local! { static DRAFT: std::cell::RefCell<Draft> = Default::default(); }
+    fn choose(index: usize) { DRAFT.with(|d| *d.borrow_mut() = Draft { index, ..Default::default() }); }
+    fn stage(index: usize, value: String, cx: &mut App) {
+        choose(index);
+        DRAFT.with(|d| d.borrow_mut().action = Some(value));
+        cx.refresh_windows();
+    }
+    let (selected, pending, detecting, missed) = DRAFT.with(|d| {
+        let d = d.borrow();
+        (d.index, d.action.clone(), d.detecting, d.missed)
+    });
+    let (vk, name) = KEYS[selected];
+    let mappings = s.extra_keys.clone();
+    let key = select_box("extra-key", p, name, move |_| {
+        KEYS.iter().enumerate().map(|(i, &(code, label))| {
+            let label = if mappings.contains_key(&code.to_string()) { format!("{label} •") } else { label.to_owned() };
+            Choice::new(label, i == selected, move |window, cx| {
+                choose(i);
+                window.refresh();
+                cx.refresh_windows();
+            })
+        }).collect()
+    });
+    let options = [("", t!("Windows varsayılanı")), ("task", t!("Görev Yöneticisi")), ("browser", t!("Varsayılan tarayıcı")),
+        ("files", "RustyFiles"), ("search", t!("Hızlı arama")), ("app:", t!("Uygulama aç…")), ("keys:", t!("Kısayol dizisi…"))];
+    let current = pending.clone().or_else(|| s.extra_keys.get(&vk.to_string()).cloned()).unwrap_or_default();
+    let label = options.iter().find(|(id, _)| current.split_once(':').map_or(current == *id, |(prefix, _)| id.strip_suffix(':') == Some(prefix))).map_or(t!("Windows varsayılanı"), |o| o.1);
+    let detail = current.split_once(':').map(|(_, value)| value.to_string());
+    let action = select_box("extra-action", p, label, move |_| {
+        options.iter().map(|&(id, title)| {
+            let initial = current.strip_prefix(id).unwrap_or_default().to_string();
+            Choice::new(title, title == label, move |window, cx| {
+                if !id.ends_with(':') {
+                    stage(selected, id.to_owned(), cx);
+                    return;
+                }
+                let app = id == "app:";
+                let hint = if app { r"C:\Program Files\Example\App.exe" } else { "Ctrl+Shift+T, Ctrl+L" };
+                crate::prompt::show(title, Some(if app { t!("Çalıştırılabilir dosyanın tam yolunu bağımsız değişken olmadan girin.") } else { t!("Virgülle ayrılmış en fazla sekiz kısayol girin. Her biri Ctrl, Alt, Shift veya Win içermelidir.") }.to_owned()),
+                    Some((initial.clone(), hint.to_owned())), vec![
+                        crate::prompt::Button::new(t!("Eylemi kullan"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                            let input = text.unwrap_or_default();
+                            let value = input.trim().trim_matches('"');
+                            if app && !crate::dock::actions::valid_extra_app(value) { return Err(t!("Bir .exe dosyasının tam yolunu girin.").into()); }
+                            if !app && rf_win::extra_keys::sequence(value).is_none() { return Err(t!("Geçersiz kısayol dizisi. Örnek: Ctrl+A, Ctrl+C").into()); }
+                            stage(selected, format!("{id}{value}"), cx);
+                            Ok(())
+                        }), crate::prompt::Button::cancel(),
+                    ], window, cx);
+            })
+        }).collect()
+    });
+    let detect = button("extra-detect", p, if detecting { t!("Bir tuşa basın…") } else { t!("Algıla") }, move |window, cx| {
+        if detecting { return; }
+        let owner = crate::look::window::hwnd_of(window);
+        DRAFT.with(|d| d.borrow_mut().detecting = true);
+        cx.refresh_windows();
+        cx.spawn(async move |cx| {
+            let found = cx.background_executor().spawn(async move { rf_win::extra_keys::detect(owner) }).await;
+            cx.update(|cx| {
+                if !DRAFT.with(|d| d.borrow().detecting) { return; }
+                if let Some(i) = found { choose(i); } else {
+                    DRAFT.with(|d| { let mut d = d.borrow_mut(); d.detecting = false; d.missed = true; });
+                }
+                cx.refresh_windows();
+            });
+        }).detach();
+    });
+    let save = button("extra-save", p, t!("Kaydet"), move |_, cx| {
+        let Some(value) = pending.clone() else { return };
+        choose(selected);
+        settings::update(cx, |s| {
+            if value.is_empty() { s.extra_keys.remove(&vk.to_string()); }
+            else { s.extra_keys.insert(vk.to_string(), value); }
+        });
+    });
+    let desc = if detecting { t!("10 saniye içinde desteklenen bir tuşa basın. Tuşun normal eylemi de çalışabilir.") }
+        else if missed { t!("Desteklenen tuş algılanmadı. Listeden seçin veya tuşu biraz daha uzun basılı tutun.") }
+        else { detail.as_deref().unwrap_or(t!("Bir tuş seçin veya algılayın, bir eylem seçip kaydedin. Dock gereklidir.")) };
+    let mut list = v_flex().gap_2().child(card(p, L::Keyboard, t!("Ek klavye tuşları"), Some(desc),
+        h_flex().gap_2().flex_wrap().child(key).child(detect).child(action).child(save).into_any_element()));
+    for (i, &(code, title)) in KEYS.iter().enumerate() {
+        let Some(value) = s.extra_keys.get(&code.to_string()) else { continue };
+        let text = options.iter().find(|(id, _)| value.as_str() == *id).map_or_else(|| value.split_once(':').map_or(value.as_str(), |(_, v)| v), |o| o.1);
+        let edit = button(("extra-edit", i), p, t!("Düzenle"), move |_, cx| { choose(i); cx.refresh_windows(); });
+        let remove = button(("extra-remove", i), p, t!("Kaldır"), move |_, cx| {
+            if selected == i { choose(i); }
+            settings::update(cx, |s| { s.extra_keys.remove(&code.to_string()); });
+        });
+        list = list.child(card(p, L::Keyboard, title, Some(text), h_flex().gap_2().child(edit).child(remove).into_any_element()));
+    }
+    list.into_any_element()
+}
+
 fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let capturing = crate::keymap_editor::capturing(cx);
     let entries = crate::command_palette::shortcut_entries();
     let grid = shortcut_grid(p, entries, capturing.as_deref(), &|a| crate::keymap_editor::custom_keys(a, cx));
     vec![
+        #[cfg(windows)]
+        extra_keys_card(p, s),
         card(
             p,
             L::Clock,

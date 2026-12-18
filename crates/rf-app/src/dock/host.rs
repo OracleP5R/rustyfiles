@@ -2642,6 +2642,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         crate::shell::taskbar_hide::on_settings(cx);
     }
     crate::shell::cover::on_settings(cx);
+    rf_win::hotkey::sync_extra(&cx.global::<Settings>().extra_keys, super::actions::extra_key);
     crate::shell::keylayer::on_settings(cx);
     crate::shell::trayhost::on_settings(cx);
     if !taskbar_first {
@@ -2756,6 +2757,7 @@ pub fn shutdown(cx: &mut App) {
     // the news the Settings page read about the parts goes with the dock
     super::parts_status::stop();
     // the keyboard hook goes first of all: from here on Windows' own Start and Alt+Tab are back
+    rf_win::hotkey::sync_extra(&Default::default(), super::actions::extra_key);
     crate::shell::keylayer::stop(cx);
     // Explorer's taskbar comes back before anything else is torn down
     crate::shell::taskbar_hide::stop(cx);
@@ -2995,6 +2997,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // the parts the one switch brings (`parts.rs`): the desktop cover, the keyboard layer, the tray host, Explorer's taskbar. The tray
     // host and the keyboard layer come before the taskbar is hidden, so that no icon and no key is lost in between.
     crate::shell::cover::on_settings(cx);
+    rf_win::hotkey::sync_extra(&cx.global::<Settings>().extra_keys, super::actions::extra_key);
     crate::shell::keylayer::on_settings(cx);
     // (the default-file-manager registration is written by the Settings switch in another process: looked at again every few seconds)
     crate::shell::keylayer::watch(cx, crate::shell::keylayer::Role::Dock);

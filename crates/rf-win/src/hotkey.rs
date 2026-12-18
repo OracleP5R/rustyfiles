@@ -102,6 +102,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_EXTRA => { register_extra(hwnd); LRESULT(0) }
+        WM_HOTKEY if (EXTRA_BASE..EXTRA_BASE + 256).contains(&(wp.0 as i32)) => {
+            let vk = (wp.0 as i32 - EXTRA_BASE) as u32;
+            if crate::extra_keys::KEYS.iter().any(|k| k.0 == vk) && (lp.0 as u32 >> 16) == vk {
+                let action = EXTRA.lock().get(&vk.to_string()).cloned();
+                if let (Some(handler), Some(action)) = (EXTRA_HANDLER.get(), action) { handler(action); }
+            }
+            LRESULT(0)
+        }
         WM_SET => {
             apply_pending(hwnd, ID, &hotkey().pending);
             LRESULT(0)
@@ -243,5 +252,33 @@ mod tests {
         assert_eq!(set_second(Some("ctrl-alt-shift-f22")), Ok(()));
         assert_eq!(set_second(None), Ok(()));
         assert_eq!(set_second(Some("space")), Err(HotkeyError::Invalid));
+    }
+}
+
+const EXTRA_BASE: i32 = 0x5400;
+const WM_EXTRA: u32 = WM_APP + 33;
+type Bindings = std::collections::BTreeMap<String, String>;
+static EXTRA: Mutex<Bindings> = Mutex::new(Bindings::new());
+static EXTRA_HANDLER: OnceLock<fn(String)> = OnceLock::new();
+
+pub fn sync_extra(bindings: &Bindings, handler: fn(String)) {
+    if crate::single_instance::elevation_of(None) != Some(false) { return; }
+    let mut current = EXTRA.lock();
+    if *current == *bindings { return; }
+    *current = bindings.clone();
+    drop(current);
+    let _ = EXTRA_HANDLER.set(handler);
+    let hwnd = hotkey().hwnd;
+    if hwnd != 0 { unsafe { let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_EXTRA, WPARAM(0), LPARAM(0)); } }
+}
+
+fn register_extra(hwnd: HWND) {
+    let bindings = EXTRA.lock().clone();
+    for &(vk, name) in crate::extra_keys::KEYS {
+        let id = EXTRA_BASE + vk as i32;
+        unsafe { let _ = UnregisterHotKey(Some(hwnd), id); }
+        if bindings.contains_key(&vk.to_string()) && unsafe { RegisterHotKey(Some(hwnd), id, MOD_NOREPEAT, vk) }.is_err() {
+            crate::tray::notify("RustyFiles", &format!("{name}: Windows or another application already owns this key."));
+        }
     }
 }

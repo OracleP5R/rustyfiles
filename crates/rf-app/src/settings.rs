@@ -1804,6 +1804,8 @@ pub struct Settings {
     /// The command palette (Ctrl+Shift+P) lists past folders among the commands once something is typed (`folder_history`). Off:
     /// commands only; Ctrl+P still searches past folders.
     pub palette_folder_history: bool,
+    /// Optional Dock hotkeys, keyed by decimal Windows virtual-key code.
+    pub extra_keys: std::collections::BTreeMap<String, String>,
     /// Tab and Shift+Tab go round the window's parts: the tab bar (Left and Right pick a tab, Enter brings it forward), the folder
     /// tree when it is shown (its own keys), the left pane and the right one of a split tab. Off: Tab walks the address bar, the tree
     /// and the list, as before.
@@ -2525,6 +2527,7 @@ impl Default for Settings {
             quick_search_file_limit: crate::quick_search::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_recent: true,
             palette_folder_history: true,
+            extra_keys: Default::default(),
             tab_focus_cycle: false,
             usb_stop_hotkey: false,
             usb_stop_hotkey_keys: String::new(),
