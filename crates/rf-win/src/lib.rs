@@ -61,6 +61,7 @@ pub mod wt_profiles;
 /// The glass backdrop lives in its own crate (rf-glass) so the HyperTask add-on can use it without the rest of rf-win.
 pub use rf_glass as glass;
 pub mod hotkey;
+pub mod extra_keys;
 pub mod hash;
 pub mod indexer;
 pub mod inputlang;

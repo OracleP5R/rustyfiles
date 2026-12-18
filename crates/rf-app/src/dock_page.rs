@@ -634,7 +634,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::MousePointer,
             t!("Klavye uyumluluğu ve tanılama simgesi"),
-            Some(t!("Sol tık: 10 dakikalık yerel kayıt. Orta tık: yönetici onayıyla 5 dakikalık kısayol desteğini başlat veya durdur. Sağ tık: kaydı masaüstüne aktar. Bu ayarı kapatmak ikisini de durdurur.")),
+            Some(t!("Sol tık: 10 dakikalık yerel kayıt. Orta tık: yönetici onayıyla oturumluk kısayol desteğini başlat veya durdur. Sağ tık: kaydı masaüstüne aktar. Bu ayarı kapatmak ikisini de durdurur.")),
             Control::Switch(|s| s.dock_shortcut_controls, |s, v| s.dock_shortcut_controls = v),
         ),
         e(
@@ -644,7 +644,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::MousePointer,
             t!("Başlangıçta kısayol izni iste"),
-            Some(t!("Simge açıkken her Dock başlangıcında beş dakikalık destek için yönetici onayı iste. Win, Win+S, Win+E ve Alt+Tab.")),
+            Some(t!("Simge açıkken her Dock başlangıcında oturum boyunca destek için yönetici onayı iste. Win, Win+S, Win+E ve Alt+Tab.")),
             Control::Switch(|s| s.dock_shortcut_prompt, |s, v| s.dock_shortcut_prompt = v),
         ),
         e(
@@ -1163,7 +1163,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
                 for (cmd, label) in [
                     ("shortcut-authorize", t!("Kısayolları yetkilendir")),
                     ("shortcut-stop", t!("Desteği durdur")),
-                    ("shortcut-status", t!("Kalan süre")),
+                    ("shortcut-status", t!("Kısayol durumu")),
                     ("shortcut-trace", t!("Kaydı aç/kapat")),
                     ("shortcut-export", t!("Kaydı dışa aktar")),
                 ] {
