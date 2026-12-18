@@ -798,7 +798,8 @@ impl DesktopView {
                 v.wall_busy = false;
                 if v.wall_gen == gen_now && v.wall_asked == Some(want) {
                     if let Some(note) = &rendered.note {
-                        log::info!("desktop wallpaper: {note}");
+                        // (a warning: a reporter's log keeps warnings only, and this line is the whole answer to "my desktop is black")
+                        log::warn!("desktop wallpaper: {note}");
                     }
                     if let Some(image) = to_render_image(&rendered.bitmap)
                         && let Some(old) = v.wall.replace(WallImage { image, size: want })
@@ -1048,7 +1049,7 @@ impl DesktopView {
             frame.light.alpha(distance, frame.strength)
         };
         let hide_label = s.desktop_flashlight && s.desktop_hide_labels && !selected && renaming.is_none();
-        let badge: Option<AnyElement> = names::arrow(&it.name, it.is_virtual(), it.is_dir, s.desktop_hide_arrows).then(|| {
+        let badge: Option<AnyElement> = names::arrow(&it.name, it.is_virtual(), it.is_dir, s.desktop_hide_arrows || crate::settings::shortcut_arrows_hidden()).then(|| {
             let side = (icon_l * 0.34).max(10.0);
             div()
                 .absolute()

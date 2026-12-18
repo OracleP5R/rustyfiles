@@ -55,8 +55,8 @@ pub fn applies_update_at_start(first_arg: Option<&str>, packaged: bool, pending:
 /// First thing in `main`: Velopack's install / update / uninstall hooks run here and exit.
 pub fn startup() {
     let first = std::env::args().nth(1);
-    // read only: the settings are loaded properly later, with their side effects
-    let dismissed = crate::settings::Settings::load_readonly().and_then(|s| s.dismissed_update);
+    // one value only: the settings are loaded properly later, with their side effects (a full parse here also delayed every forwarded launch)
+    let dismissed = crate::settings::Settings::dismissed_update_only();
     let pending = dismissed.as_ref().and_then(|_| manager()).and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
     VelopackApp::build()
         .set_auto_apply_on_startup(applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()))
@@ -64,7 +64,10 @@ pub fn startup() {
             after_install_or_update();
             dialogs_on_by_default();
         })
-        .on_after_update_fast_callback(|_| after_install_or_update())
+        .on_after_update_fast_callback(|_| {
+            after_install_or_update();
+            remember_dialogs_turned_off();
+        })
         .on_before_uninstall_fast_callback(|_| before_uninstall())
         .run();
 }
@@ -93,10 +96,79 @@ fn after_install_or_update() {
 
 /// A fresh install turns on rustyfiles' Open/Save dialogs (per user, no admin rights; Settings →
 /// Advanced turns them off). Updates don't, so someone who turned them off keeps them off.
+///
+/// Running Setup again over an installed copy is an update done by hand, and it comes here as an install (issue 3007: the switch
+/// came back on with every such update). What keeps it off is the mark of a switch turned off by hand (`crate::set_file_dialogs`),
+/// not the presence of old settings: an uninstall takes the registration away and leaves no mark, so installing again turns the
+/// dialogs on as a first install does, and so does an install after the portable copy.
 fn dialogs_on_by_default() {
-    if !rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES) {
+    if turns_dialogs_on(rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES), crate::file_dialogs_turned_off_by_hand()) {
         let _ = crate::dialog_registration(crate::DialogReg::Enable);
     }
+}
+
+/// Whether an install turns the Open/Save dialogs on: when they are off and it was not the user who turned them off.
+fn turns_dialogs_on(already_on: bool, turned_off_by_hand: bool) -> bool {
+    !already_on && !turned_off_by_hand
+}
+
+/// An update of an installed copy that finds the dialogs off: the install had turned them on, so the user turned them off, in a
+/// version that left no mark of that yet. The mark is written now, for the next Setup run by hand (issue 3007).
+fn remember_dialogs_turned_off() {
+    if !rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES) {
+        crate::mark_file_dialogs_off(true);
+    }
+}
+
+/// Remove only files owned by the shortcut diagnostics. Reports exported by the
+/// user and unrelated files in the settings folder are not installer assets.
+fn clear_shortcut_traces(dir: &Path) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::ErrorKind;
+    fn remove(path: &Path) -> std::io::Result<()> {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+    remove(&dir.join("start-diagnostic.enabled"))?;
+    let folder = dir.join("diagnostics");
+    let meta = match fs::symlink_metadata(&folder) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    use std::os::windows::fs::MetadataExt;
+    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+        return Err(std::io::Error::other("diagnostics is not a plain directory"));
+    }
+    for entry in fs::read_dir(&folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(version) = name.to_str().and_then(|s| s.strip_prefix("start-")).and_then(|s| s.strip_suffix(".log")) else { continue };
+        if version.split('.').count() == 3 && version.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) && entry.file_type()?.is_file() {
+            remove(&entry.path())?;
+        }
+    }
+    if fs::read_dir(&folder)?.next().is_none() { fs::remove_dir(&folder)?; }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn shortcut_cleanup_preserves_user_files_and_is_repeatable() {
+    let root = std::env::temp_dir().join(format!("rf-cleanup-{}", std::process::id()));
+    let folder = root.join("diagnostics");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["start-1.3.25.log", "start-notes.log"] { std::fs::write(folder.join(name), "sample").unwrap(); }
+    std::fs::write(root.join("start-diagnostic.enabled"), "").unwrap();
+    clear_shortcut_traces(&root).unwrap();
+    assert!(!folder.join("start-1.3.25.log").exists());
+    assert!(!root.join("start-diagnostic.enabled").exists());
+    assert!(folder.join("start-notes.log").exists());
+    std::fs::remove_file(folder.join("start-notes.log")).unwrap();
+    clear_shortcut_traces(&root).unwrap();
+    clear_shortcut_traces(&root).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
 
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
@@ -123,6 +195,12 @@ fn before_uninstall() {
     std::thread::sleep(Duration::from_millis(500));
     // and so does a running dock (a process of its own that outlives rustyfiles' window)
     crate::dock::control::stop_for_update();
+    if crate::dock::control::is_running() {
+        log::warn!("uninstall: dock still running after shutdown request");
+    }
+    if let Some(dir) = crate::settings::app_dir() && let Err(e) = clear_shortcut_traces(&dir) {
+        log::warn!("uninstall: could not finish shortcut diagnostic cleanup: {e}");
+    }
     // The add-ons live beside rustyfiles' folder, so the uninstall would leave them (see `addons::root`): HyperDownload's browser
     // and "Open with" entries go first, while its program is there, then the folder (what a running add-on holds stays).
     crate::hyperdownload::unregister_host();
@@ -547,7 +625,19 @@ pub async fn redraw_while_busy(cx: &mut gpui_kit::AsyncApp) {
     cx.update(|cx| cx.refresh_windows());
 }
 
-/// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced).
+/// [`restart_to_update`] as the interface asks for it: every window's open tabs are written first. The restart ends this process
+/// with `exit`, which closes no window, and a session is otherwise saved only when its window closes: after "Restart and update"
+/// the window came back without the folders that were open (issue 3684). Deferred, so that the window whose button was pressed is
+/// not asked for its session while it handles the click.
+pub fn restart_to_update_saving(cx: &mut gpui_kit::App) {
+    cx.defer(|cx| {
+        crate::workspace::save_all_sessions(cx);
+        std::thread::spawn(restart_to_update);
+    });
+}
+
+/// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced). From the interface, call
+/// [`restart_to_update_saving`].
 pub fn restart_to_update() {
     // (inside a package the new version would land in the package's private folder: see `applies_update_at_start`)
     if let Some(package) = rf_win::package::full_name() {
@@ -633,10 +723,12 @@ pub fn count_start(cx: &mut gpui_kit::App) {
     }
 }
 
-/// Whether the first start takes over folders: not for a portable copy (it leaves the registry alone) and not when another file
-/// manager already opens folders for this user (taking that over would be a surprise; Quick setup offers it instead).
-fn takes_over_at_first_start(portable: bool, other_handler: bool) -> bool {
-    !portable && !other_handler
+/// Whether the first start takes over folders: not for a portable copy (it leaves the registry alone), not when another file
+/// manager already opens folders for this user (taking that over would be a surprise; Quick setup offers it instead), and not for
+/// the Microsoft Store edition (its policy 10.2.8: Windows settings change only with the user's consent, so there the user turns it
+/// on in Settings or Quick setup).
+fn takes_over_at_first_start(portable: bool, other_handler: bool, packaged: bool) -> bool {
+    !portable && !other_handler && !packaged
 }
 
 /// A new install opens folders in rustyfiles from the start (the user, 2026-12-07: "otherwise why would they download it"):
@@ -651,7 +743,7 @@ fn first_start_defaults(cx: &mut gpui_kit::App) {
             .spawn(async move {
                 let classes = rf_win::default_fm::CLASSES;
                 let other = rf_win::default_fm::other_folder_handler(classes).is_some_and(|o| o.program_exists);
-                if !takes_over_at_first_start(portable, other) {
+                if !takes_over_at_first_start(portable, other, rf_win::package::is_packaged()) {
                     return false;
                 }
                 let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return false };
@@ -674,7 +766,29 @@ fn first_start_defaults(cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, build_stamp, donate_answered, donate_due, is_beta, star_due, takes_betas, takes_over_at_first_start, within};
+    /// The restart into an update ends the process without closing a window, so the open tabs are saved by the one way in the
+    /// interface has (issue 3684). No button may start the restart by itself again.
+    #[test]
+    fn every_restart_button_saves_the_open_tabs_first() {
+        for (name, src) in [
+            ("settings_view.rs", include_str!("settings_view.rs")),
+            ("status_center.rs", include_str!("status_center.rs")),
+            ("workspace.rs", include_str!("workspace.rs")),
+        ] {
+            assert!(!src.contains("spawn(crate::installer::restart_to_update)"), "{name} restarts without saving the session");
+            assert!(src.contains("restart_to_update_saving(cx)"), "{name}");
+        }
+    }
+
+    use super::{DAY_MS, build_stamp, donate_answered, donate_due, is_beta, star_due, takes_betas, takes_over_at_first_start, turns_dialogs_on, within};
+
+    #[test]
+    fn an_install_turns_the_open_save_dialogs_on_unless_the_user_turned_them_off() {
+        assert!(turns_dialogs_on(false, false), "a first install, and an install after an uninstall or after the portable copy");
+        assert!(!turns_dialogs_on(false, true), "Setup run again by someone who turned them off (issue 3007)");
+        assert!(!turns_dialogs_on(true, false));
+        assert!(!turns_dialogs_on(true, true));
+    }
 
     #[test]
     fn the_build_stamp_reads_year_first() {
@@ -685,9 +799,10 @@ mod tests {
     /// A new install takes over folders, unless it is a portable copy or another file manager opens them already.
     #[test]
     fn the_first_start_takes_over_folders_only_when_nothing_else_does() {
-        assert!(takes_over_at_first_start(false, false));
-        assert!(!takes_over_at_first_start(true, false), "a portable copy leaves the registry alone");
-        assert!(!takes_over_at_first_start(false, true), "another file manager is kept");
+        assert!(takes_over_at_first_start(false, false, false));
+        assert!(!takes_over_at_first_start(true, false, false), "a portable copy leaves the registry alone");
+        assert!(!takes_over_at_first_start(false, true, false), "another file manager is kept");
+        assert!(!takes_over_at_first_start(false, false, true), "the Store edition asks first");
     }
     use std::time::Duration;
 

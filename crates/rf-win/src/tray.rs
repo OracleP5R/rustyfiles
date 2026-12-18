@@ -88,6 +88,7 @@ pub fn diagnostic_action() -> Option<TraceAction> {
 }
 
 pub fn diagnostic_icon(active: Option<bool>) {
+    if active.is_none() { ACTIONS.lock().clear(); }
     post(Cmd::Trace(active));
 }
 
@@ -96,6 +97,7 @@ fn paint_trace(hwnd: HWND, state: Option<bool>) {
     let mut nid = base(hwnd);
     nid.uID = 2;
     TRACE.with(|s| s.set(state));
+    if state.is_none() { ACTIONS.lock().clear(); }
     let Some(active) = state else {
         unsafe { let _ = Shell_NotifyIconW(NIM_DELETE, &nid); }
         return;
@@ -109,16 +111,18 @@ fn paint_trace(hwnd: HWND, state: Option<bool>) {
     dib[14] = 32;
     use crate::shortcut_trial::State;
     let (status, color) = match (active, crate::shortcut_trial::state()) {
-        (false, _) => ("OFF", [54, 52, 238, 255]),
-        (true, State::Active) => ("Admin trial", [255, 135, 36, 255]),
-        (true, State::Waiting) => ("Waiting for consent", [29, 201, 255, 255]),
-        (true, State::Failed) => ("Trial unavailable", [29, 201, 255, 255]),
-        (true, State::Off) => ("ON", [87, 211, 24, 255]),
+        (false, State::Off) => ("Idle", [54, 52, 238, 255]),
+        (false, State::Active) => ("Helper connected", [255, 135, 36, 255]),
+        (true, State::Active) => ("Helper connected", [221, 86, 155, 255]),
+        (_, State::Waiting) => ("Waiting for consent", [29, 201, 255, 255]),
+        (_, State::Failed) => ("Helper unavailable", [29, 201, 255, 255]),
+        (true, State::Off) => ("Diagnostics", [87, 211, 24, 255]),
     };
     for pixel in dib[40..1064].chunks_exact_mut(4) { pixel.copy_from_slice(&color); }
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRACE;
-    copy_into(&mut nid.szTip, &format!("RustyFiles Start trace {status} | Left: toggle | Middle: trial | Right: export"));
+    let trace = if active { "ON" } else { "OFF" };
+    copy_into(&mut nid.szTip, &format!("RustyFiles: {status}, trace {trace} | Left: trace | Middle: helper | Right: export"));
     unsafe {
         let Ok(icon) = CreateIconFromResourceEx(&dib, true, 0x0003_0000, 16, 16, IMAGE_FLAGS(0)) else { return };
         nid.hIcon = icon;

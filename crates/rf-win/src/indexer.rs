@@ -495,6 +495,17 @@ fn finish_walk(slot: &Slot, fresh: Index) {
     }
 }
 
+/// How often an unchanged index's journal position is saved (56 bytes in a file of its own, not the index file: issue 2145).
+/// Every five minutes: a crash then re-reads at most that much of the change journal, and a quiet drive is written twelve times
+/// an hour instead of sixty.
+const POSITION_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// How often a changed index is written whole (the whole file, MBs on a busy drive: issue 2145 saw it every ten minutes, about 860 MB
+/// a day for a 6 MB index). A start brings an index that is older than that up to date from the change journal ([`Index::catch_up`]),
+/// so a crash costs re-reading the half hour's changes; only a journal that no longer holds them, or more than 200 000 records, means
+/// a walk again. A volume with no journal is walked at every start anyway, whatever was saved. A clean stop saves whole as before.
+const WHOLE_SAVE_EVERY: Duration = Duration::from_secs(30 * 60);
+
 /// 3. keeps up with changes until cancelled.
 fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
     if slot.journaled {
@@ -597,12 +608,12 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
                 s2.rescanning.store(false, Ordering::Relaxed);
             });
         }
-        // the position alone every minute (a crash or a shutdown then costs little re-reading),
-        // the whole index at most every ten minutes when it changed
-        if !slot.changed_since_save.load(Ordering::Relaxed) && last_save.elapsed() > Duration::from_secs(60) {
+        // the position alone every few minutes (a crash or a shutdown then costs little re-reading),
+        // the whole index at most every half hour when it changed
+        if !slot.changed_since_save.load(Ordering::Relaxed) && last_save.elapsed() > POSITION_EVERY {
             save(slot.as_ref());
             last_save = Instant::now();
-        } else if last_save.elapsed() > Duration::from_secs(600) {
+        } else if last_save.elapsed() > WHOLE_SAVE_EVERY {
             save(&slot);
             last_save = Instant::now();
         }
@@ -613,13 +624,25 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
 /// it far too long: the search then answers `None` (the disk is searched instead) rather than hang the search box with it.
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
+/// Which of `roots` holds `under`, the most specific one (the longest) winning: a cloud folder's own index (`D:\Cloud`) answers
+/// for what is inside it, not the drive's (`D:\`), which may have been built while that folder was left out and so lacks it
+/// (issue 3245: `.find` took the first root that matched, and the drives come before the cloud folders in the list).
+fn most_specific_root<'a>(roots: impl Iterator<Item = &'a Path>, under: &Path) -> Option<usize> {
+    let lower = under.to_string_lossy().to_lowercase();
+    roots
+        .enumerate()
+        .filter(|(_, root)| under.starts_with(root) || lower.starts_with(&root.to_string_lossy().to_lowercase()))
+        .max_by_key(|(_, root)| root.as_os_str().len())
+        .map(|(i, _)| i)
+}
+
 /// Searches the index whose root holds `under`: `None` when no ready index covers it (search
 /// the disk then).
 pub fn search(pattern: &str, under: &Path, include_hidden: bool, max: usize) -> Option<Vec<PathBuf>> {
     let slot = {
         let g = service().lock();
         let s = g.as_ref()?;
-        s.slots.iter().find(|s| under.starts_with(&s.root) || under.to_string_lossy().to_lowercase().starts_with(&s.root.to_string_lossy().to_lowercase())).cloned()?
+        s.slots.get(most_specific_root(s.slots.iter().map(|s| s.root.as_path()), under)?)?.clone()
     };
     if slot.state.load(Ordering::Relaxed) != State::Ready as u8 {
         return None;
@@ -633,7 +656,7 @@ pub fn search_ranked(pattern: &str, under: &Path, include_hidden: bool, max: usi
     let slot = {
         let g = service().lock();
         let s = g.as_ref()?;
-        s.slots.iter().find(|s| under.starts_with(&s.root) || under.to_string_lossy().to_lowercase().starts_with(&s.root.to_string_lossy().to_lowercase())).cloned()?
+        s.slots.get(most_specific_root(s.slots.iter().map(|s| s.root.as_path()), under)?)?.clone()
     };
     if slot.state.load(Ordering::Relaxed) != State::Ready as u8 {
         return None;
@@ -654,7 +677,7 @@ pub fn search_ranked_entries(
     let slot = {
         let g = service().lock();
         let s = g.as_ref()?;
-        s.slots.iter().find(|s| under.starts_with(&s.root) || under.to_string_lossy().to_lowercase().starts_with(&s.root.to_string_lossy().to_lowercase())).cloned()?
+        s.slots.get(most_specific_root(s.slots.iter().map(|s| s.root.as_path()), under)?)?.clone()
     };
     if slot.state.load(Ordering::Relaxed) != State::Ready as u8 {
         return None;
@@ -792,10 +815,10 @@ fn follow_journal(slot: &Slot, cancel: &AtomicBool) {
                 unreadable = 0;
             }
         }
-        if !slot.changed_since_save.load(Ordering::Relaxed) && last_save.elapsed() > Duration::from_secs(60) {
+        if !slot.changed_since_save.load(Ordering::Relaxed) && last_save.elapsed() > POSITION_EVERY {
             save(slot);
             last_save = Instant::now();
-        } else if last_save.elapsed() > Duration::from_secs(600) {
+        } else if last_save.elapsed() > WHOLE_SAVE_EVERY {
             save(slot);
             last_save = Instant::now();
         }
@@ -805,6 +828,22 @@ fn follow_journal(slot: &Slot, cancel: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_most_specific_root_answers_for_a_path() {
+        // issue 3245: the drive is listed before the cloud folder on it
+        let roots = [Path::new(r"C:\"), Path::new(r"D:\"), Path::new(r"D:\Dmitry Novikov")];
+        let pick = |under: &str| most_specific_root(roots.iter().copied(), Path::new(under));
+        assert_eq!(pick(r"D:\Dmitry Novikov\Docs\a.txt"), Some(2));
+        assert_eq!(pick(r"D:\Dmitry Novikov"), Some(2));
+        assert_eq!(pick(r"d:\dmitry novikov\x"), Some(2));
+        assert_eq!(pick(r"D:\Other\a.txt"), Some(1));
+        assert_eq!(pick(r"C:\Users"), Some(0));
+        assert_eq!(pick(r"E:\none"), None);
+        // the order of the list does not matter
+        let reversed = [Path::new(r"D:\Dmitry Novikov"), Path::new(r"D:\")];
+        assert_eq!(most_specific_root(reversed.iter().copied(), Path::new(r"D:\Dmitry Novikov\x")), Some(0));
+    }
 
     /// Issue 2839 truth table for a non-journaled root's walk quota: a walk that has run past
     /// [`STUCK_WALK_LIMIT`] without finishing is given up, and a root given up as stuck is

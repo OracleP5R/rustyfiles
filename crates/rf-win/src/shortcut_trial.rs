@@ -145,7 +145,7 @@ pub fn run() {
     let Some(path) = crate::tasklist::exe_of(pid) else { return };
     if crate::tasklist::exe_of(std::process::id()).as_ref() != Some(&path) { return; }
     let Some(_role) = crate::single_instance::announce_trial() else { exchange(target, cookie, u32::MAX); return };
-    let ok = unsafe { MessageBoxW(None, w!("Try RustyFiles Start, Search, Files and Alt+Tab shortcuts over administrator windows for up to five minutes? Left-click the blue tray square to stop. No automatic startup."),
+    let ok = unsafe { MessageBoxW(None, w!("Try RustyFiles Start, Search, Files and Alt+Tab shortcuts over administrator windows for up to five minutes? Middle-click the tray square to stop. Logging is separate. No automatic startup."),
         w!("RustyFiles - administrator shortcut trial"), MB_OKCANCEL | MB_ICONINFORMATION) };
     if ok != IDOK { exchange(target, cookie, u32::MAX); return; }
     let started = Instant::now();

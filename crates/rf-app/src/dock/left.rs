@@ -54,6 +54,16 @@ pub struct LeftIsland {
     icon_timer_armed: bool,
 }
 
+/// Whether a screen point (device px) is on a dock's left island: inside its glass, and the window under the pointer is the island's
+/// own (where another program's window covers the island, that window is what the pointer is on). What an icon dragged out of the
+/// middle island is let go over.
+pub(super) fn at_screen(at: Option<(i32, i32)>, cx: &App) -> bool {
+    super::host::dock_monitors(cx).into_iter().any(|(mon, _)| {
+        let Some((_, hwnd)) = super::host::island_window_on(mon, Kind::Left, cx) else { return false };
+        rf_win::dock::startdrag::dropped_on_island(at, super::host::visible_glass_rect_on(mon, Kind::Left, cx)) && !rf_win::window::other_window_at_cursor(hwnd)
+    })
+}
+
 /// A launcher's square, the space between two, and the space before the first (dock units).
 const PIN: f32 = plan::BUTTON;
 const PIN_GAP: f32 = 4.0;
@@ -97,6 +107,7 @@ impl LeftIsland {
             custom_icon: None,
             icon_timer_armed: false,
         };
+        me.sync_hover_grow(cx);
         me.set_weather_source(city, location, cx);
         me
     }
@@ -153,10 +164,16 @@ impl LeftIsland {
         self.t0.elapsed().as_millis() as u64
     }
 
+    fn sync_hover_grow(&mut self, cx: &App) {
+        let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| start_hover_grows(s.dock_magnify));
+        self.button.set_hover_grow(grow, self.now_ms(), crate::settings::animations());
+    }
+
     /// Where the pointer is now relative to the logo (told by the probe in `render` on every mouse move and when the pointer leaves
     /// the window). The toolkit's own hover callback is not used: it reports the pointer as gone on the first mouse move while a
     /// button is down on the element, even one pixel inside it, which would end the press before the button comes up.
     fn logo_pointer(&mut self, inside: bool, cx: &mut Context<Self>) {
+        self.sync_hover_grow(cx);
         if inside == self.button.is_hovered() {
             return;
         }
@@ -406,6 +423,16 @@ fn pointer_probe(me: Entity<LeftIsland>, bounds: Bounds<Pixels>, window: &mut Wi
     });
 }
 
+/// Whether a click is a primary activation (a left mouse click, a key, or a touch that was not held): GPUI's `on_click`
+/// delivers non-left mouse clicks too, so controls that also handle a right click must ignore them (issue 3470).
+fn is_left_click(ev: &ClickEvent) -> bool {
+    match ev {
+        ClickEvent::Mouse(click) => click.down.button == MouseButton::Left && click.up.button == MouseButton::Left,
+        ClickEvent::Keyboard(_) => true,
+        ClickEvent::Touch(click) => !click.long_press,
+    }
+}
+
 /// What a click on the Start button does on `mon`'s dock: our Start panel opens or closes, or (ours switched off) Windows' Start,
 /// by the Windows key. The screen's bottom-left corner does the same (`corners.rs`).
 pub(super) fn press_start(mon: MonId, cx: &mut App) {
@@ -420,6 +447,11 @@ pub(super) fn press_start(mon: MonId, cx: &mut App) {
 /// Whether the logo and the search field open our own Start panel (the setting "rustyfiles Başlat menüsünü kullan"; on by default).
 fn own_start(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_own_start)
+}
+
+/// Whether hovering the Start logo grows it: follows the dock's magnification strength so both `Off` and `Highlight` keep it still (#3368).
+fn start_hover_grows(magnify: crate::settings::DockMagnify) -> bool {
+    magnify.strength() != rf_win::dock::magnify::Strength::Off
 }
 
 /// The island's small text: the toolkit's own `text_sm` at the default size (so the default dock is exactly what it was, whatever
@@ -470,9 +502,11 @@ impl Render for LeftIsland {
         let pressed = pal.pressed_fill().hsla();
         // (a button held down on the search field: a plate stronger than the hover's, so that the press can be seen)
         let plate = pal.press_plate().hsla();
+        let drop_fill = pal.hover_fill().hsla();
         let secondary = pal.text_secondary().hsla();
 
         // the Start button: the plate, the logo's size and whether more frames are needed all come from its states at this moment
+        self.sync_hover_grow(cx);
         let now = self.now_ms();
         let frames = self.button.frames(now);
         if self.button.moving(now) {
@@ -552,8 +586,13 @@ impl Render for LeftIsland {
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(true, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(false, cx)))
-            // the user's click is the only thing that ever sends the Windows key (and only when our own Start is switched off)
-            .on_click(move |_, _, cx| press_start(mon, cx));
+            // the user's click is the only thing that ever sends the Windows key (and only when our own Start is switched off);
+            // right-clicking the logo opens `sys_menu` above, so ignore non-left clicks here (issue 3470)
+            .on_click(move |ev, _, cx| {
+                if is_left_click(ev) {
+                    press_start(mon, cx);
+                }
+            });
 
         // on a narrow secondary monitor the field is a button: the search picture alone; the setting can make it a button anywhere, or
         // hide it (`plan::shown_search`)
@@ -599,7 +638,10 @@ impl Render for LeftIsland {
                 })
             })
             .when(!field_hidden, |d| {
-                d.on_click(move |_, _, cx| {
+                d.on_click(move |ev, _, cx| {
+                    if !is_left_click(ev) {
+                        return;
+                    }
                     // (HyperSearch when the setting says so: issue 41)
                     if own_start(cx) && !cx.global::<crate::settings::Settings>().dock_search_hypersearch {
                         super::panel::toggle_start_on(mon, cx);
@@ -650,8 +692,9 @@ impl Render for LeftIsland {
                 .child(text)
         });
 
-        // the pinned apps that are not running, as launchers at the island's right end (issue 137): a click starts the app, a right
-        // click opens its menu, as on the middle island
+        // The launchers at the island's right end: the island's own (apps dropped on it, which stand here whether they run or not)
+        // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
+        // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
         let launchers = (self.pins_n > 0)
             .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
             .flatten()
@@ -664,6 +707,10 @@ impl Render for LeftIsland {
                 for (i, (app, picture)) in pins.into_iter().enumerate() {
                     let glass = self.glass.clone();
                     let (for_click, for_menu, menu_pic) = (app.clone(), app.clone(), picture.clone());
+                    let mon = self.mon;
+                    let (running, in_front) = (app.running(), app.active);
+                    let (dw, dh) = super::look::running_dot_size(in_front);
+                    let dot = pal.running_dot(in_front).hsla();
                     let face: AnyElement = match picture {
                         Some(im) => gpui_kit::img(im).size(px(24. * k)).into_any_element(),
                         None => text_14(div(), k).child(plan::initial(&app.name)).into_any_element(),
@@ -679,13 +726,30 @@ impl Render for LeftIsland {
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover))
                             .active(move |s| s.bg(plate))
+                            .relative()
                             .child(face)
+                            .when(running, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .when(!vertical, |d| d.bottom(px(1. * k)).left(px((PIN - dw) / 2. * k)).w(px(dw * k)).h(px(dh * k)))
+                                        .when(vertical, |d| d.right(px(1. * k)).top(px((PIN - dw) / 2. * k)).w(px(dh * k)).h(px(dw * k)))
+                                        .rounded_full()
+                                        .bg(dot),
+                                )
+                            })
                             .on_click(move |_, _, _| super::actions::click_app_reporting(&for_click, rf_win::dock::foreground_root(), |_| {}))
                             .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, window, cx| {
                                 if ev.modifiers.shift {
                                     return;
                                 }
                                 cx.stop_propagation();
+                                // (the menu is placed from the active dock's numbers: this dock is made the active one first, as the
+                                // middle island does, or a launcher on one monitor opened its menu on the other)
+                                if !super::host::claim_active(mon, cx) {
+                                    super::panel::close(rf_win::dock::panel::CloseCause::ClickOutside, cx);
+                                    super::host::force_active(mon, cx);
+                                }
                                 let anchor_x = if super::host::vertical(cx) { (f32::from(window.bounds().origin.y) + f32::from(ev.position.y)) * window.scale_factor() } else { (f32::from(window.bounds().origin.x) + f32::from(ev.position.x)) * window.scale_factor() };
                                 super::app_menu::open(super::app_menu::MenuRequest { app: for_menu.clone(), icon: menu_pic.clone(), anchor_x, glass: glass.clone() }, cx);
                             }),
@@ -695,7 +759,8 @@ impl Render for LeftIsland {
             });
 
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
-        let snow = (crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx)).then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
+        let snow = (grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
+            .then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
         super::host::island_box(pal, fallback, k)
             .children(snow)
             // a right click on the glass between and around the controls (or Shift+Right-click anywhere on the island): dock menu
@@ -704,13 +769,45 @@ impl Render for LeftIsland {
             .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.right_click(ev.position, ev.modifiers.shift, cx)))
             // a double click on the same glass shows the desktop (again: brings the windows back), as the island's menu says
             .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.left_down(ev.position, ev.click_count, cx)))
+            // A shortcut, a program or a folder dropped anywhere on the island becomes one of its own launchers (from a file list,
+            // the desktop, or the Start panel, whose classic apps are dragged as their shortcut files). The island lights up under it.
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))
+            .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| super::own_pins::pin_left_paths(paths.paths().to_vec(), cx)))
             .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(weather).children(launchers))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{WeatherPicture, island_width, pin_boxes_from, picture_icon, width_to_report};
+    use super::{WeatherPicture, is_left_click, island_width, pin_boxes_from, picture_icon, start_hover_grows, width_to_report};
+
+    #[test]
+    fn start_logo_only_grows_when_magnification_grows_icons() {
+        use crate::settings::DockMagnify;
+        assert!(!start_hover_grows(DockMagnify::Off));
+        assert!(!start_hover_grows(DockMagnify::Highlight));
+        assert!(start_hover_grows(DockMagnify::Subtle));
+        assert!(start_hover_grows(DockMagnify::Full));
+    }
+
+    #[test]
+    fn only_primary_clicks_activate_start_and_search() {
+        use gpui_kit::{ClickEvent, KeyboardClickEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, TouchClickEvent};
+        let mouse = |down, up| {
+            ClickEvent::Mouse(MouseClickEvent {
+                down: MouseDownEvent { button: down, ..Default::default() },
+                up: MouseUpEvent { button: up, ..Default::default() },
+            })
+        };
+        assert!(is_left_click(&mouse(MouseButton::Left, MouseButton::Left)));
+        assert!(!is_left_click(&mouse(MouseButton::Right, MouseButton::Right)));
+        assert!(!is_left_click(&mouse(MouseButton::Left, MouseButton::Right)));
+        assert!(!is_left_click(&mouse(MouseButton::Right, MouseButton::Left)));
+        assert!(!is_left_click(&mouse(MouseButton::Middle, MouseButton::Middle)));
+        assert!(is_left_click(&ClickEvent::Keyboard(KeyboardClickEvent::default())));
+        assert!(is_left_click(&ClickEvent::Touch(TouchClickEvent { long_press: false, ..Default::default() })));
+        assert!(!is_left_click(&ClickEvent::Touch(TouchClickEvent { long_press: true, ..Default::default() })));
+    }
 
     /// The width is told whenever the content needs a different one, also while the Start panel is grown out of the island: the row stays
     /// as it is and nothing of the panel stands under the island's window any more (the gear and the power button moved to the header).
