@@ -98,6 +98,7 @@ pub struct NotifView {
     mute_gen: u64,
     /// True while a `toggle_mute` COM call is in flight on the background executor.
     mute_busy: bool,
+    menu: Option<u32>,
 }
 
 /// What is removed when a leaving has been shown.
@@ -135,6 +136,7 @@ impl NotifView {
             muted: false,
             mute_gen: 0,
             mute_busy: false,
+            menu: None,
         }
     }
 
@@ -238,6 +240,7 @@ impl NotifView {
 
     /// Hidden: the glass comes off, the reader ends and the user's texts are dropped. The count was told to the dot at each reading.
     pub fn on_hidden(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
         self.shown = false;
         self.anim = None;
         self.popup = None;
@@ -531,6 +534,11 @@ impl NotifView {
         h_flex()
             .id(("notif", id as usize))
             .group("notif-row")
+            .when(!t.app_id.trim().is_empty(), |row| row.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.menu = (this.menu != Some(id)).then_some(id);
+                cx.notify();
+            })))
             .w_full()
             .flex_shrink_0()
             // (on its way out: it slides to the side and fades)
@@ -592,6 +600,43 @@ impl NotifView {
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(secondary).child(name)),
             );
             for i in visible_items {
+                let toast = &snap.toasts[i];
+                if self.menu == Some(toast.id) {
+                    use toasts::rules::{self, Mode};
+                    let silent = rules::mode(&toast.app_id) == Some(Mode::Silent);
+                    let mut menu = v_flex().id("sender-menu").on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    })).flex_shrink_0().rounded(px(10.)).p_1().bg(look.pal.field_fill().hsla());
+                    for (key, label, mode) in [
+                        ("sender-mute", if silent { t!("Sesi geri aç") } else { t!("Bu uygulamayı sessize al") }, (!silent).then_some(Mode::Silent)),
+                        ("sender-block", t!("Bu uygulamayı engelle"), Some(Mode::Blocked)),
+                    ] {
+                        let (id, name) = (toast.app_id.clone(), toast.app.clone());
+                        let hover = look.pal.hover_fill().hsla();
+                        menu = menu.child(h_flex().id(key).cursor_pointer().gap_2().p_2().rounded(px(7.)).text_sm()
+                            .hover(move |s| s.bg(hover))
+                            .child(Icon::new(if mode == Some(Mode::Blocked) { L::X } else if silent { L::Bell } else { L::BellOff }).size(icon::MD))
+                            .child(label).on_click(cx.listener(move |this, _, _, cx| {
+                                let result = match mode {
+                                    None => rules::reset(&id),
+                                    Some(m) => rules::set(&id, &name, m),
+                                };
+                                if result.is_none() {
+                                    rf_win::tray::notify("RustyFiles", t!("Bildirim ayarları değiştirilemedi"));
+                                } else if mode == Some(Mode::Blocked) {
+                                    if let Some(mut snap) = this.snapshot.clone() {
+                                        snap.toasts.retain(|t| t.app_id != id);
+                                        this.apply(snap, cx);
+                                    }
+                                }
+                                this.menu = None;
+                                cx.notify();
+                            })));
+                    }
+                    column = column.child(menu);
+                    continue;
+                }
                 column = column.child(self.render_item(&snap.toasts[i], removable, (now, today), look, words, cx));
             }
         }

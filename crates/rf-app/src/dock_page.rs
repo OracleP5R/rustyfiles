@@ -1177,7 +1177,7 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
-pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>, mut rules: Vec<AnyElement>) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let effective;
     let s = if shell_holds_dock && !s.dock_enabled {
@@ -1230,9 +1230,64 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             // the end of the right island's section; dimmed and inert with its line while the Dock is off, like the entries
             // (the last entry of the section: the language at the caret, after the clock's seconds)
             if e.field == "dock_language_hint" {
+                out.append(&mut rules);
                 let live = Needs::DockOn.met(s);
                 out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(note_line(p, Needs::DockOn.reason(), false))).into_any_element());
             }
+        }
+    }
+    out
+}
+
+pub(crate) fn notification_rules(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    use rf_win::toasts::rules::{self, Mode};
+    use crate::dock::icons;
+    thread_local! {
+        static ICONS: std::cell::RefCell<std::collections::HashMap<String, Option<std::sync::Arc<RenderImage>>>> = Default::default();
+    }
+    let rows = rules::list();
+    ICONS.with(|cache| cache.borrow_mut().retain(|key, _| rows.iter().any(|r| &r.0 == key)));
+    for (mode, title, action) in [
+        (Mode::Blocked, t!("Engellenen uygulamalar"), t!("Engeli kaldır")),
+        (Mode::Silent, t!("Sessize alınan uygulamalar"), t!("Sesi geri aç")),
+    ] {
+        if !rows.iter().any(|r| r.2 == mode) { continue; }
+        out.push(section(p, title));
+        for (i, (id, name, _)) in rows.iter().enumerate().filter(|(_, r)| r.2 == mode) {
+            let id = id.clone();
+            let picture = ICONS.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if let Some(icon) = cache.get(&id) { return icon.clone(); }
+                cache.insert(id.clone(), None);
+                let key = id.clone();
+                let src = rf_win::dock::IconSource::Packaged(id.clone());
+                cx.spawn(async move |cx| {
+                    let bgra = cx.background_spawn(async move { icons::load_bgra(&[src], 40) }).await;
+                    cx.update(|cx| {
+                        ICONS.with(|cache| {
+                            if let Some(slot) = cache.borrow_mut().get_mut(&key) {
+                                *slot = bgra.and_then(icons::to_image);
+                            }
+                        });
+                        cx.refresh_windows();
+                    });
+                }).detach();
+                None
+            });
+            let icon = match picture {
+                Some(img) => gpui::img(img).size(px(24.)).into_any_element(),
+                None => Icon::new(L::BellOff).size(icon::LG).text_color(p.text_secondary).into_any_element(),
+            };
+            out.push(h_flex().gap_3().p_3().rounded(crate::theme::RADIUS).bg(p.card_bg)
+                .child(icon)
+                .child(div().flex_1().min_w_0().truncate().text_sm().text_color(p.text).child(name.clone()))
+                .child(button(("notification-restore", i), p, action, move |window, _| {
+                    if rules::reset(&id).is_none() {
+                        rf_win::tray::notify("RustyFiles", t!("Bildirim ayarları değiştirilemedi"));
+                    }
+                    window.refresh();
+                })).into_any_element());
         }
     }
     out
@@ -2050,9 +2105,9 @@ mod tests {
         let sections = grouped(&all).len();
         let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
         let ungrouped = 1 + sections + all.len() + extras;
-        assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
+        assert_eq!(page(&p, &s, None, None, None, vec![]).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
         let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 2;
-        assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+        assert_eq!(page(&p, &off, None, None, None, vec![]).len(), 1 + sections + all.len() + off_extras);
     }
 }

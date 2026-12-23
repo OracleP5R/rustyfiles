@@ -583,7 +583,8 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
                 crate::dock::parts_status::poll(cx);
             }
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
-            crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
+            let rules = if collecting() { Vec::new() } else { crate::dock_page::notification_rules(p, cx) };
+            crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity), rules)
         }
         Page::Desktop => crate::desktop_page::page(p, s),
         Page::Layout => layout(p, s, cx),
@@ -8080,7 +8081,7 @@ mod search_tests {
     fn noted_on_the_dock_page(s: &Settings, p: &Palette) -> Vec<Found> {
         COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
         COLLECT_AT.with(|a| a.set((Sub::DockGeneral, None)));
-        let _ = crate::dock_page::page(p, s, None, None, None);
+        let _ = crate::dock_page::page(p, s, None, None, None, vec![]);
         COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
     }
 

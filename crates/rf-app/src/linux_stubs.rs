@@ -201,6 +201,7 @@ pub mod dock_page {
     pub fn entries() -> Vec<()> { Vec::new() }
     pub fn while_turkish(_body: impl Fn()) {}
     pub fn switch_on_for_shell(_cx: &mut App) {}
+    pub(crate) fn notification_rules(_p: &crate::theme::Palette, _cx: &mut App) -> Vec<AnyElement> { Vec::new() }
     pub(crate) fn opacity_slider(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
         div().into_any_element()
     }
@@ -210,6 +211,7 @@ pub mod dock_page {
         _size_slider: Option<AnyElement>,
         _side_card: Option<AnyElement>,
         _opacity_slider: Option<AnyElement>,
+        _rules: Vec<AnyElement>,
     ) -> Vec<AnyElement> {
         Vec::new()
     }

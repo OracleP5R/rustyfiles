@@ -270,6 +270,15 @@ fn raw_access(l: &UserNotificationListener) -> RawAccess {
     }
 }
 
+// Use the same sender filter for the panel and badge. Skip AppInfo entirely
+// when no blocked senders are configured.
+fn allowed_sender() -> impl Fn(&UserNotification) -> bool {
+    let blocked: std::collections::HashSet<_> = super::rules::list().into_iter()
+        .filter(|r| r.2 == super::rules::Mode::Blocked).map(|r| r.0).collect();
+    move |item| blocked.is_empty() || !item.AppInfo().and_then(|app| app.AppUserModelId())
+        .is_ok_and(|id| blocked.contains(&id.to_string()))
+}
+
 /// One reading of the list. Blocks for the few milliseconds the call takes (this thread is not the UI's). `None` when the list could
 /// not be had this time although access is granted (a passing error of Windows' notification service): that is not an empty list.
 fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
@@ -280,7 +289,7 @@ fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
     }
     let list = l.GetNotificationsAsync(NotificationKinds::Toast).ok().and_then(|op| op.join().ok())?;
     let n = list.Size().unwrap_or(0);
-    let items: Vec<UserNotification> = (0..n).filter_map(|i| list.GetAt(i).ok()).collect();
+    let items: Vec<UserNotification> = (0..n).filter_map(|i| list.GetAt(i).ok()).filter(allowed_sender()).collect();
     let workers = super::read_worker_count(items.len());
     let toasts = if workers <= 1 {
         items.iter().filter_map(read_toast).collect()
@@ -398,5 +407,6 @@ pub fn count_now() -> Option<(Access, usize)> {
     let n = list.Size().ok()?;
     // The panel leaves out an item it cannot read, cannot get a number for, or that has no visible text.
     // The badge counts those same items and no others so the two cannot disagree (issues 4843, 5189).
-    Some((access, readable_count((0..n).map(|i| list.GetAt(i).ok().filter(has_visible_text).and_then(|item| item.Id().ok())))))
+    let allowed = allowed_sender();
+    Some((access, readable_count((0..n).map(|i| list.GetAt(i).ok().filter(&allowed).filter(has_visible_text).and_then(|item| item.Id().ok())))))
 }

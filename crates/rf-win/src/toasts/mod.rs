@@ -32,6 +32,7 @@
 pub mod hint;
 pub mod listener;
 pub mod mute;
+pub mod rules;
 mod restext;
 
 use std::fmt;
