@@ -229,7 +229,8 @@ fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
     }
     let list = l.GetNotificationsAsync(NotificationKinds::Toast).ok().and_then(|op| op.join().ok())?;
     let n = list.Size().unwrap_or(0);
-    let toasts = (0..n).filter_map(|i| list.GetAt(i).ok()).filter_map(|item| read_toast(&item)).collect();
+    let toasts = (0..n).filter_map(|i| list.GetAt(i).ok()).filter_map(|item| read_toast(&item))
+        .filter(|t| super::rules::mode(&t.app_id) != Some(super::rules::Mode::Blocked)).collect();
     Some(Snapshot { access, toasts, remove_refused: false })
 }
 
@@ -289,5 +290,8 @@ pub fn count_now() -> Option<(Access, usize)> {
         return Some((access, 0));
     }
     let list = l.GetNotificationsAsync(NotificationKinds::Toast).ok()?.join().ok()?;
-    Some((access, list.Size().ok()? as usize))
+    let n = list.Size().ok()?;
+    let blocked = (0..n).filter_map(|i| list.GetAt(i).ok()?.AppInfo().ok()?.AppUserModelId().ok())
+        .filter(|id| super::rules::mode(&id.to_string()) == Some(super::rules::Mode::Blocked)).count();
+    Some((access, n as usize - blocked))
 }
